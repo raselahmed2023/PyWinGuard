@@ -1,0 +1,264 @@
+{
+  "$schema": "../schemas/preset.schema.json",
+  "kind": "telemetry",
+  "version": "2026.12.1",
+  "description": "Reversible Windows 10/11 telemetry, advertising, Copilot, and Recall registry tweaks with explicit revert defaults.",
+  "items": [
+    {
+      "id": "disable-advertising-id",
+      "name": "Disable Windows Advertising ID",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Prevents apps from using your Windows advertising ID for cross-app ad tracking.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\AdvertisingInfo",
+        "name": "Enabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-tailored-experiences",
+      "name": "Disable Tailored Experiences with Diagnostic Data",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Stops Windows from using diagnostic data to personalize tips, ads, and recommendations.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Privacy",
+        "name": "TailoredExperiencesWithDiagnosticDataEnabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-feedback-notifications",
+      "name": "Disable Windows Feedback Frequency Prompts",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Sets Windows feedback prompt frequency to Never.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Siuf\\Rules",
+        "name": "NumberOfSIUFInPeriod",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-app-launch-tracking",
+      "name": "Disable Start Menu App Launch Tracking",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Stops Windows from tracking app launches to customize Start and search results.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "Start_TrackProgs",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-settings-suggested-content",
+      "name": "Disable Suggested Content in Settings App",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Hides promotional suggestions inside the Windows Settings app.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338393Enabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-welcome-experience-ads",
+      "name": "Disable Windows Welcome Experience Suggestions",
+      "preset": "minimal",
+      "risk": "low",
+      "description": "Disables post-update Windows welcome experience tips and promotional cards.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-310093Enabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "limit-diagnostic-telemetry",
+      "name": "Restrict Diagnostic Data to Required Only",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Sets Windows diagnostic telemetry policy to Required (1) instead of Optional/Full (3) without breaking Windows Update.",
+      "requires_admin": true,
+      "registry": {
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\DataCollection",
+        "name": "AllowTelemetry",
+        "type": "REG_DWORD",
+        "apply_value": 1,
+        "revert_value": 3
+      }
+    },
+    {
+      "id": "disable-lockscreen-tips-ads",
+      "name": "Disable Lock Screen Tips and Spotlight Ads",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Removes tips, tricks, and promotional overlays from the Windows lock screen.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "RotatingLockScreenOverlayEnabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-start-recommendations-ads",
+      "name": "Disable Start Menu Suggested Apps and Ads",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Prevents suggested promotional apps from appearing in the Start menu.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SubscribedContent-338388Enabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-silent-app-installs",
+      "name": "Disable Silent Background Promotional App Installs",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Stops Windows ContentDeliveryManager from silently installing promoted Store apps.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\ContentDeliveryManager",
+        "name": "SilentInstalledAppsEnabled",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-bing-search-in-start",
+      "name": "Disable Bing Web Suggestions in Start Search",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Keeps Start menu search local by disabling cloud-powered Bing search box suggestions.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
+        "name": "DisableSearchBoxSuggestions",
+        "type": "REG_DWORD",
+        "apply_value": 1,
+        "revert_value": 0
+      }
+    },
+    {
+      "id": "disable-windows-copilot",
+      "name": "Disable Windows Copilot Policy",
+      "preset": "standard",
+      "risk": "medium",
+      "description": "Turns off Windows Copilot integration via user policy.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
+        "name": "TurnOffWindowsCopilot",
+        "type": "REG_DWORD",
+        "apply_value": 1,
+        "revert_value": 0
+      }
+    },
+    {
+      "id": "disable-windows-recall-snapshots",
+      "name": "Disable Windows Recall AI Snapshots",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Disables AI snapshot capture and data analysis for Windows Recall.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI",
+        "name": "DisableAIDataAnalysis",
+        "type": "REG_DWORD",
+        "apply_value": 1,
+        "revert_value": 0
+      }
+    },
+    {
+      "id": "disable-activity-history-upload",
+      "name": "Disable Activity History Cloud Upload",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Prevents Windows from uploading user activity history to Microsoft cloud services.",
+      "requires_admin": true,
+      "registry": {
+        "hive": "HKLM",
+        "path": "SOFTWARE\\Policies\\Microsoft\\Windows\\System",
+        "name": "UploadUserActivities",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-explorer-sync-provider-ads",
+      "name": "Disable File Explorer Sync Provider Notifications",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Hides OneDrive and promotional banner notifications inside File Explorer.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "ShowSyncProviderNotifications",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    },
+    {
+      "id": "disable-widgets-taskbar",
+      "name": "Hide Taskbar Widgets Feed",
+      "preset": "standard",
+      "risk": "low",
+      "description": "Hides the Windows 11 Taskbar Widgets icon and MSN news feed.",
+      "requires_admin": false,
+      "registry": {
+        "hive": "HKCU",
+        "path": "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\Advanced",
+        "name": "TaskbarDa",
+        "type": "REG_DWORD",
+        "apply_value": 0,
+        "revert_value": 1
+      }
+    }
+  ]
+}

@@ -1,0 +1,189 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pywinguard.dev/schemas/preset.schema.json",
+  "title": "PyWinGuard Telemetry & Bloatware Preset",
+  "description": "Validates reversible registry telemetry tweaks and UWP bloatware definitions under presets/*.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "version", "items"],
+  "properties": {
+    "$schema": {
+      "type": "string"
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["telemetry", "bloatware"],
+      "description": "Discriminator identifying whether this preset defines registry tweaks or UWP apps."
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^\\d{4}\\.\\d{1,2}\\.\\d+$",
+      "description": "CalVer version string for the preset file (e.g. 2026.12.1)."
+    },
+    "description": {
+      "type": "string",
+      "minLength": 1
+    },
+    "items": {
+      "type": "array",
+      "minItems": 1
+    }
+  },
+  "if": {
+    "properties": {
+      "kind": { "const": "telemetry" }
+    }
+  },
+  "then": {
+    "properties": {
+      "items": {
+        "items": { "$ref": "#/$defs/telemetryTweak" }
+      }
+    }
+  },
+  "else": {
+    "properties": {
+      "items": {
+        "items": { "$ref": "#/$defs/bloatwareApp" }
+      }
+    }
+  },
+  "$defs": {
+    "telemetryTweak": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "preset", "risk", "registry"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 3
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["minimal", "standard", "custom"]
+        },
+        "risk": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5
+        },
+        "requires_admin": {
+          "type": "boolean"
+        },
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["hive", "path", "name", "type", "apply_value", "revert_value"],
+          "properties": {
+            "hive": {
+              "type": "string",
+              "enum": ["HKCU", "HKLM"]
+            },
+            "path": {
+              "type": "string",
+              "minLength": 1
+            },
+            "name": {
+              "type": "string",
+              "minLength": 1
+            },
+            "type": {
+              "type": "string",
+              "enum": ["REG_DWORD", "REG_QWORD", "REG_SZ", "REG_EXPAND_SZ"]
+            },
+            "apply_value": {
+              "type": ["integer", "string"]
+            },
+            "revert_value": {
+              "type": ["integer", "string", "null"]
+            }
+          },
+          "if": {
+            "properties": {
+              "type": { "enum": ["REG_DWORD", "REG_QWORD"] }
+            }
+          },
+          "then": {
+            "properties": {
+              "apply_value": { "type": "integer", "minimum": 0 },
+              "revert_value": { "type": ["integer", "null"], "minimum": 0 }
+            }
+          },
+          "else": {
+            "properties": {
+              "apply_value": { "type": "string" },
+              "revert_value": { "type": ["string", "null"] }
+            }
+          }
+        }
+      }
+    },
+    "bloatwareApp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "name", "package_name", "preset", "risk", "description"],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(?:-[a-z0-9]+)*$"
+        },
+        "name": {
+          "type": "string",
+          "minLength": 2
+        },
+        "package_name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$",
+          "description": "Appx package name prefix/identifier safe for PowerShell querying."
+        },
+        "preset": {
+          "type": "string",
+          "enum": ["standard", "custom"]
+        },
+        "risk": {
+          "type": "string",
+          "enum": ["low", "medium", "high"]
+        },
+        "category": {
+          "type": "string",
+          "enum": [
+            "advertising",
+            "ai",
+            "communication",
+            "entertainment",
+            "gaming",
+            "productivity",
+            "utilities"
+          ]
+        },
+        "description": {
+          "type": "string",
+          "minLength": 5
+        },
+        "remove_provisioned": {
+          "type": "boolean"
+        },
+        "windows_versions": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "enum": ["10", "11"]
+          }
+        },
+        "reinstall_hint": {
+          "type": "string",
+          "minLength": 3
+        }
+      }
+    }
+  }
+}

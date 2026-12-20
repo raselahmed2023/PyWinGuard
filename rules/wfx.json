@@ -1,0 +1,98 @@
+{
+  "$schema": "../schemas/threat_rule.schema.json",
+  "campaign": "wfx",
+  "version": "2026.12.1",
+  "description": "Detects wfx (wfx-loot) CI secret-stealer footprints including probe branches/PRs, sandwich commits, hidden .ci-*.sh payloads, and malicious package.json postinstall hooks.",
+  "rules": [
+    {
+      "id": "WFX-001",
+      "name": "wfx Reconnaissance Probe Branch or Pull Request",
+      "severity": "high",
+      "target": "git_branch_or_pr",
+      "patterns": [
+        "wfx-docs",
+        "docs: dependency audit notes",
+        "wfx-ci-"
+      ],
+      "case_sensitive": false,
+      "description": "Detects branches or pull requests matching wfx probe activity used to confirm write permissions on target repositories.",
+      "remediation": "Close and delete the unauthorized branch or pull request, audit repository collaborator/token activity, and revoke compromised maintainer PATs or OAuth apps.",
+      "tags": ["wfx", "probe-pr", "github"]
+    },
+    {
+      "id": "WFX-002",
+      "name": "wfx Sandwich Commit Messages",
+      "severity": "critical",
+      "target": "git_commit_message",
+      "patterns": [
+        "ci: refresh build cache",
+        "ci: restore",
+        "ci: cleanup",
+        "chore: add ci helper",
+        "chore: add dependency audit workflow"
+      ],
+      "case_sensitive": false,
+      "description": "Detects commit messages characteristic of wfx sandwich-commit attacks that temporarily inject, run, and revert CI credential-stealing scripts.",
+      "remediation": "Inspect the commit diff and surrounding commits in git log. Even if the change was immediately reverted, rotate all CI, npm, PyPI, and cloud secrets accessible to the repo.",
+      "tags": ["wfx", "sandwich-commit", "git-log"]
+    },
+    {
+      "id": "WFX-003",
+      "name": "Hidden wfx CI Helper Shell Script",
+      "severity": "critical",
+      "target": "file_path",
+      "regex_patterns": [
+        "(?:^|[\\\\/])\\.ci-[a-zA-Z0-9._-]+\\.sh$"
+      ],
+      "description": "Detects hidden .ci-*.sh scripts dropped into repositories by the wfx campaign to steal CI tokens and cloud credentials.",
+      "remediation": "Quarantine the hidden .ci-*.sh file, inspect commit history for how it was added, and rotate all CI/cloud credentials.",
+      "tags": ["wfx", "hidden-script", "ci"]
+    },
+    {
+      "id": "WFX-004",
+      "name": "Suspicious package.json postinstall Hook",
+      "severity": "high",
+      "target": "file_content",
+      "file_globs": [
+        "package.json",
+        "**/package.json"
+      ],
+      "all_of": ["\"postinstall\""],
+      "any_of": [
+        ".ci-",
+        "curl ",
+        "wget ",
+        "bash ",
+        "sh ",
+        "powershell",
+        "base64",
+        "eval(",
+        "node -e",
+        "| sh",
+        "| bash"
+      ],
+      "case_sensitive": false,
+      "description": "Detects package.json postinstall lifecycle hooks executing hidden .ci-*.sh scripts, remote downloaders, or obfuscated shell commands.",
+      "remediation": "Inspect package.json diffs before running npm/pnpm/yarn install. Quarantine or revert unauthorized changes and pass --ignore-scripts until verified.",
+      "tags": ["wfx", "postinstall", "npm"]
+    },
+    {
+      "id": "WFX-005",
+      "name": "wfx Workflow Payload or Federated Identity Marker",
+      "severity": "critical",
+      "target": "workflow_content",
+      "patterns": [
+        "wfx-ci-",
+        "wfx-docs",
+        ".ci-helper.sh",
+        ".ci-cache.sh"
+      ],
+      "regex_patterns": [
+        "\\.ci-[a-zA-Z0-9._-]+\\.sh"
+      ],
+      "description": "Detects GitHub Actions workflows referencing hidden .ci-*.sh helper scripts or wfx federated cloud backdoor identifiers.",
+      "remediation": "Remove the injected workflow lines, rotate all repository secrets, and check AWS IAM trust policies and Azure federated credentials for unauthorized wfx-ci-* entries.",
+      "tags": ["wfx", "workflow", "cloud-backdoor"]
+    }
+  ]
+}

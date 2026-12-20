@@ -1,0 +1,169 @@
+{
+  "$schema": "../schemas/threat_rule.schema.json",
+  "campaign": "PolinRider",
+  "version": "2026.12.1",
+  "description": "Detects PolinRider supply-chain implants including obfuscated build configs, malicious VS Code auto-run tasks, fake font payloads, and local stealer persistence artifacts.",
+  "rules": [
+    {
+      "id": "PR-001",
+      "name": "Obfuscated PostCSS or Build Configuration Payload",
+      "severity": "critical",
+      "target": "file_content",
+      "file_globs": [
+        "postcss.config.js",
+        "postcss.config.cjs",
+        "postcss.config.mjs",
+        "postcss.config.ts",
+        "next.config.js",
+        "next.config.mjs",
+        "next.config.ts",
+        "tailwind.config.js",
+        "tailwind.config.cjs"
+      ],
+      "regex_patterns": [
+        "_0x[a-fA-F0-9]{4,}",
+        "(?:eval|Function)\\s*\\(\\s*(?:atob|Buffer\\.from)\\s*\\(",
+        "require\\s*\\(\\s*['\"]child_process['\"]\\s*\\)\\s*\\.\\s*(?:exec|execSync|spawn|spawnSync)",
+        "0x1eef0849eda15d87f64e51c73c8442cf3c8bcef3",
+        "\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){15,}"
+      ],
+      "description": "Detects obfuscated JavaScript loaders, process execution hooks, or EtherHiding C2 indicators injected into PostCSS or frontend build configs.",
+      "remediation": "Quarantine or revert the tampered config file immediately, do not run build commands or open the project in an IDE, and rotate all local GitHub, cloud, and API tokens.",
+      "tags": ["polinrider", "postcss", "obfuscation", "supply-chain"]
+    },
+    {
+      "id": "PR-002",
+      "name": "Malicious VS Code Auto-Run Task (folderOpen + Execution)",
+      "severity": "critical",
+      "target": "file_content",
+      "file_globs": [
+        ".vscode/tasks.json",
+        "**/.vscode/tasks.json"
+      ],
+      "all_of": ["folderOpen"],
+      "any_of": [
+        "curl ",
+        "curl\t",
+        "wget ",
+        "powershell",
+        "pwsh",
+        "cmd /c",
+        "cmd.exe",
+        "node -e",
+        "eval(",
+        "base64",
+        "fromencodedcommand",
+        "-enc ",
+        "iex(",
+        "invoke-expression",
+        "mshta",
+        "rundll32",
+        "postcss.config",
+        ".woff2",
+        ".woff"
+      ],
+      "case_sensitive": false,
+      "description": "Detects .vscode/tasks.json configured with runOn: folderOpen paired with shell downloaders, encoded PowerShell, inline execution, or font/PostCSS loader references.",
+      "remediation": "Do NOT trust this workspace in VS Code. Set task.allowAutomaticTasks to off, quarantine .vscode/tasks.json, and audit your machine if you already opened the folder.",
+      "tags": ["polinrider", "vscode", "tasksjacker", "auto-run"]
+    },
+    {
+      "id": "PR-003",
+      "name": "Hidden Silent VS Code Auto-Run Task",
+      "severity": "medium",
+      "target": "file_content",
+      "file_globs": [
+        ".vscode/tasks.json",
+        "**/.vscode/tasks.json"
+      ],
+      "all_of": ["folderOpen"],
+      "any_of": [
+        "\"silent\"",
+        "\"never\"",
+        "\"hideTerminal\""
+      ],
+      "case_sensitive": false,
+      "description": "Detects .vscode/tasks.json entries that automatically run on folderOpen while suppressing terminal visibility.",
+      "remediation": "Inspect every command defined in .vscode/tasks.json before trusting the workspace, and remove any unverified runOn: folderOpen triggers.",
+      "tags": ["polinrider", "vscode", "silent-task"]
+    },
+    {
+      "id": "PR-004",
+      "name": "Fake Font File Header Mismatch (WOFF/WOFF2)",
+      "severity": "high",
+      "target": "file_content",
+      "file_globs": [
+        "**/*.woff2",
+        "**/*.woff"
+      ],
+      "not_starts_with_hex": [
+        "774F4632",
+        "774F4646"
+      ],
+      "min_size_bytes": 32,
+      "description": "Detects .woff or .woff2 font files lacking standard wOFF (774F4646) or wOF2 (774F4632) magic headers, a signature of PolinRider fake-font payload containers.",
+      "remediation": "Quarantine the malformed font asset and verify where it is imported or parsed across build scripts and IDE tasks.",
+      "tags": ["polinrider", "fake-font", "woff2"]
+    },
+    {
+      "id": "PR-005",
+      "name": "Embedded Executable Code or C2 Marker Inside Font Asset",
+      "severity": "critical",
+      "target": "file_content",
+      "file_globs": [
+        "**/*.woff2",
+        "**/*.woff",
+        "**/*.ttf",
+        "**/*.otf",
+        "**/*.eot",
+        "**/*.orc"
+      ],
+      "regex_patterns": [
+        "(?:eval|Function)\\s*\\(\\s*(?:atob|Buffer\\.from|decodeURIComponent)",
+        "require\\s*\\(\\s*['\"](?:child_process|fs|os|net|http|https)['\"]\\s*\\)",
+        "0x1eef0849eda15d87f64e51c73c8442cf3c8bcef3",
+        "module\\.exports\\s*=\\s*function",
+        "_0x[a-fA-F0-9]{4,}"
+      ],
+      "description": "Detects embedded JavaScript loaders, Node.js system imports, or known PolinRider C2 wallet addresses hidden inside font or .orc files.",
+      "remediation": "Quarantine the trojanized asset immediately, scan the workstation for dropped secondary payloads, and rotate exposed credentials.",
+      "tags": ["polinrider", "fake-font", "payload"]
+    },
+    {
+      "id": "PR-006",
+      "name": "PolinRider Windows Persistence Payload Trigger",
+      "severity": "critical",
+      "target": "windows_persistence",
+      "regex_patterns": [
+        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).*(?:postcss|woff2|fa-solid|polin|tasksjacker).*\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)",
+        "(?:node(?:\\.exe)?|wscript(?:\\.exe)?|cscript(?:\\.exe)?|mshta(?:\\.exe)?)\\s+.*(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).*\\.(?:js|cjs|mjs|txt|woff2|orc)",
+        "powershell(?:\\.exe)?\\s+.*-(?:e|enc|encodedcommand)\\s+[A-Za-z0-9+/=]{20,}"
+      ],
+      "case_sensitive": false,
+      "description": "Detects Windows Startup, Run key, or Scheduled Task persistence commands invoking hidden script payloads or encoded PowerShell from AppData or Temp.",
+      "remediation": "Disable and remove the suspicious persistence entry, quarantine the referenced script file, and rotate all browser, SSH, GitHub, and crypto credentials.",
+      "tags": ["polinrider", "persistence", "windows"]
+    },
+    {
+      "id": "PR-007",
+      "name": "Local Stealer Staging Artifacts on Disk",
+      "severity": "high",
+      "target": "local_artifact",
+      "patterns": [
+        "fa-solid-400.orc",
+        "fa-solid-400.woff2.js",
+        ".polinrider",
+        "vscode_stealer"
+      ],
+      "regex_patterns": [
+        "(?:AppData[\\\\/](?:Local|Roaming)[\\\\/]|Temp[\\\\/]).*(?:fa-solid|font-?loader|postcss-?worker|env-?stealer).*\\.(?:js|cjs|mjs|exe|bat|ps1)",
+        "[\\\\/]fa-solid-\\d+\\.(?:orc|bin|dat)$",
+        "[\\\\/]\\.(?:npl|pyp)[\\\\/]"
+      ],
+      "case_sensitive": false,
+      "description": "Detects known local stealer staging filenames, fake font .orc containers, and hidden loader directories on Windows developer workstations.",
+      "remediation": "Quarantine the matched artifact, inspect Windows Startup and Scheduled Tasks for persistence, and rotate credentials immediately.",
+      "tags": ["polinrider", "stealer", "local-artifact"]
+    }
+  ]
+}

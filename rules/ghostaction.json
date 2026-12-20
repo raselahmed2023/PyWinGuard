@@ -1,0 +1,81 @@
+{
+  "$schema": "../schemas/threat_rule.schema.json",
+  "campaign": "GhostAction",
+  "version": "2026.12.1",
+  "description": "Detects GhostAction malicious GitHub Actions workflows, self-hosted runner credential harvesters, and full git history secret scraping.",
+  "rules": [
+    {
+      "id": "GA-001",
+      "name": "Suspicious Security Audit Workflow",
+      "severity": "high",
+      "target": "workflow_filename",
+      "patterns": [
+        "security-audit.yml",
+        "security-audit.yaml",
+        "github_actions_security.yml",
+        "github_actions_security.yaml",
+        "github-actions-security.yml"
+      ],
+      "case_sensitive": false,
+      "description": "Workflow filename commonly abused by GhostAction to disguise CI secret exfiltration workflows.",
+      "remediation": "Inspect the workflow file and git blame/commit history. If unauthorized, remove it from GitHub, audit workflow run logs, and rotate all repository and organization CI secrets.",
+      "tags": ["ghostaction", "github-actions", "workflow"]
+    },
+    {
+      "id": "GA-002",
+      "name": "Self-Hosted Runner Cache Cleanup Backdoor",
+      "severity": "critical",
+      "target": "workflow_content",
+      "all_of": [
+        "runs-on: self-hosted",
+        "Cache Cleanup"
+      ],
+      "description": "Disguised workflow targeting self-hosted runners to harvest host credentials and cloud metadata.",
+      "remediation": "Immediately quarantine or remove the workflow, revoke runner registration tokens, inspect the self-hosted runner host for persistence, and rotate all accessible cloud and CI credentials.",
+      "tags": ["ghostaction", "self-hosted", "backdoor"]
+    },
+    {
+      "id": "GA-003",
+      "name": "Full Git History Secret Mining",
+      "severity": "high",
+      "target": "workflow_content",
+      "all_of": [
+        "fetch-depth: 0",
+        "git log -p --all"
+      ],
+      "description": "Clones full repository history inside CI to scrape historical commits for secrets.",
+      "remediation": "Verify whether this workflow is legitimate. If unauthorized, delete the workflow and rotate any secrets that ever existed in git commit history.",
+      "tags": ["ghostaction", "git-history", "secret-mining"]
+    },
+    {
+      "id": "GA-004",
+      "name": "CI Secrets Dump or Raw IP HTTP Exfiltration",
+      "severity": "critical",
+      "target": "workflow_content",
+      "regex_patterns": [
+        "toJson\\s*\\(\\s*secrets\\s*\\)",
+        "curl\\s+[^\\n]*(?:-d|--data(?:-binary|-raw)?|-F)\\s+[^\\n]*(?:env|printenv|secrets|base64|git\\s+log)",
+        "curl\\s+[^\\n]*https?://\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?"
+      ],
+      "description": "Detects workflows serializing the entire secrets context, piping environment variables or git logs into curl POST bodies, or posting data to raw IPv4 endpoints.",
+      "remediation": "Treat all workflow-accessible secrets as compromised. Remove the workflow, inspect GitHub audit logs for hijacked maintainer tokens, and rotate credentials immediately.",
+      "tags": ["ghostaction", "exfiltration", "secrets"]
+    },
+    {
+      "id": "GA-005",
+      "name": "GitHub Actions Self-Hosted Runner Persistence on Windows",
+      "severity": "high",
+      "target": "windows_persistence",
+      "patterns": [
+        "actions.runner.",
+        "Runner.Listener",
+        "Runner.Worker",
+        "runsvc.exe"
+      ],
+      "case_sensitive": false,
+      "description": "Detects installed GitHub Actions self-hosted runner services or startup binaries on the local Windows machine; confirm every instance is explicitly authorized.",
+      "remediation": "If you did not intentionally install a GitHub self-hosted runner on this workstation, stop the service, uninstall the runner, and revoke runner tokens in GitHub settings.",
+      "tags": ["ghostaction", "self-hosted", "windows-persistence"]
+    }
+  ]
+}
