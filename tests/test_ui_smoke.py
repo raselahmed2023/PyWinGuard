@@ -19,6 +19,7 @@ from pywinguard.ui.app import PyWinGuardApp, build_app_services, format_bytes
 from pywinguard.ui.tab_debloat import format_backup_label
 from pywinguard.ui.tab_optimizer import truncate_command
 from pywinguard.ui.tab_scanner import is_safe_web_url, summarize_findings
+from pywinguard.ui.theme import COLOR_CANVAS, COLOR_HERO_BG, pick_color
 
 
 def test_ui_modules_import_cleanly_without_display() -> None:
@@ -31,6 +32,7 @@ def test_ui_modules_import_cleanly_without_display() -> None:
         "pywinguard.ui.tab_scanner",
         "pywinguard.ui.tab_optimizer",
         "pywinguard.ui.tab_debloat",
+        "pywinguard.ui.theme",
     ):
         module = importlib.import_module(module_name)
         assert module is not None
@@ -109,6 +111,10 @@ def test_ui_pure_helpers_and_services() -> None:
     """Shared UI formatting helpers, URL guards, and service wiring work headlessly."""
     assert format_bytes(512) == "512 B"
     assert format_bytes(1024 * 1024) == "1.00 MB"
+    assert pick_color(COLOR_CANVAS, "Light") == "#FAF9F6"
+    assert pick_color(COLOR_CANVAS, "Dark") == "#171A19"
+    assert pick_color(COLOR_HERO_BG, "Light") == "#EBF3EE"
+    assert pick_color(COLOR_HERO_BG, "Dark") == "#1F2D26"
     assert is_safe_web_url("https://github.com/octocat/repo") is True
     assert is_safe_web_url("http://example.com") is True
     assert is_safe_web_url("javascript:alert(1)") is False
@@ -179,10 +185,21 @@ def test_live_app_construction_when_tk_available() -> None:
 
     try:
         app.update_idletasks()
+        assert app.appearance_mode == "Light"
         assert app.debloat_tab.restore_point_var.get() is False
+        app.toggle_theme()
+        assert app.appearance_mode == "Dark"
+        app.toggle_theme()
+        assert app.appearance_mode == "Light"
+
+        app._hide_progress_controls("Idle")
+        app.update_idletasks()
+        assert app.progress_bar is not None and not app.progress_bar.winfo_ismapped()
+        assert app.cancel_button is not None and not app.cancel_button.winfo_ismapped()
+
         app.select_tab("scanner")
         app.select_tab("optimizer")
         app.select_tab("debloat")
-        app.select_tab("dashboard")
+        app.select_tab("overview")
     finally:
         app.on_closing()

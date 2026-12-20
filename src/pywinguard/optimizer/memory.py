@@ -21,7 +21,9 @@ PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
         "idle",
         "lsaiso.exe",
         "lsass.exe",
+        "memcompression",
         "memory compression",
+        "msmpeng.exe",
         "registry",
         "secure system",
         "services.exe",
@@ -58,13 +60,15 @@ class ProcessMemoryInfo:
 
 @dataclass(frozen=True, slots=True)
 class SystemSnapshot:
-    """Point-in-time CPU, RAM, and top memory-consuming processes snapshot."""
+    """Point-in-time CPU, RAM, disk, and top memory-consuming processes snapshot."""
 
     cpu_percent: float
     ram_used_gb: float
     ram_total_gb: float
     ram_percent: float
     top_processes: list[ProcessMemoryInfo]
+    ram_free_gb: float = 0.0
+    disk_free_gb: float = 0.0
 
 
 @dataclass(frozen=True, slots=True)
@@ -134,12 +138,25 @@ def get_system_snapshot(top_n: int = 10) -> SystemSnapshot:
         )
 
     processes.sort(key=lambda item: item.memory_mb, reverse=True)
+    available_bytes = getattr(vm, "available", None)
+    if available_bytes is None:
+        available_bytes = max(int(vm.total) - int(vm.used), 0)
+
+    disk_free_gb = 0.0
+    try:
+        drive_root = f"{os.environ.get('SYSTEMDRIVE', 'C:')}\\" if sys.platform == "win32" else "/"
+        disk_free_gb = round(psutil.disk_usage(drive_root).free / _BYTES_PER_GB, 1)
+    except OSError:
+        disk_free_gb = 0.0
+
     return SystemSnapshot(
         cpu_percent=round(cpu_percent, 1),
         ram_used_gb=round(vm.used / _BYTES_PER_GB, 2),
         ram_total_gb=round(vm.total / _BYTES_PER_GB, 2),
         ram_percent=round(float(vm.percent), 1),
         top_processes=processes[: max(top_n, 0)],
+        ram_free_gb=round(float(available_bytes) / _BYTES_PER_GB, 2),
+        disk_free_gb=disk_free_gb,
     )
 
 

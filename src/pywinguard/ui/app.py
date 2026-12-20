@@ -1,4 +1,4 @@
-"""Main CustomTkinter application window, navigation sidebar, and task polling."""
+"""Main CustomTkinter application window with top pill navigation and calm footer."""
 
 from __future__ import annotations
 
@@ -10,7 +10,6 @@ from typing import Any
 
 import customtkinter as ctk
 
-from pywinguard import __version__
 from pywinguard.core.backup import RegistryBackupManager, is_admin
 from pywinguard.core.config import AppPaths, get_app_paths
 from pywinguard.core.quarantine import QuarantineManager
@@ -29,19 +28,44 @@ from pywinguard.optimizer.startup import StartupManager
 from pywinguard.scanner.github_scanner import GitHubScanner
 from pywinguard.scanner.local_scanner import LocalScanner
 from pywinguard.scanner.rule_engine import RuleEngine
+from pywinguard.ui.theme import (
+    BORDER_WIDTH,
+    COLOR_ACCENT,
+    COLOR_ACCENT_HOVER,
+    COLOR_ACCENT_TEXT,
+    COLOR_BORDER,
+    COLOR_CANVAS,
+    COLOR_DANGER,
+    COLOR_DANGER_BORDER,
+    COLOR_DANGER_GHOST_HOVER,
+    COLOR_HERO_BG,
+    COLOR_HERO_BORDER,
+    COLOR_PILL_HOVER,
+    COLOR_PILL_TRACK,
+    COLOR_SURFACE,
+    COLOR_TEXT,
+    COLOR_TEXT_MUTED,
+    PAD_PAGE,
+    RADIUS_CONTROL,
+    RADIUS_PILL,
+    RISK_COLORS,
+    SEVERITY_COLORS,
+    font_body,
+    font_heading,
+    font_small,
+)
 
-SEVERITY_COLORS: dict[str, str] = {
-    "critical": "#DC2626",
-    "high": "#EA580C",
-    "medium": "#D97706",
-    "low": "#2563EB",
-}
+DEFAULT_SAFETY_NOTE = "Read-only by default · You confirm before any change."
 
-RISK_COLORS: dict[str, str] = {
-    "high": "#DC2626",
-    "medium": "#D97706",
-    "low": "#16A34A",
-}
+__all__ = [
+    "DEFAULT_SAFETY_NOTE",
+    "RISK_COLORS",
+    "SEVERITY_COLORS",
+    "AppServices",
+    "PyWinGuardApp",
+    "build_app_services",
+    "format_bytes",
+]
 
 
 def format_bytes(num_bytes: int) -> str:
@@ -98,9 +122,10 @@ class PyWinGuardApp(ctk.CTk):
     """Main PyWinGuard desktop application window."""
 
     def __init__(self, services: AppServices | None = None) -> None:
-        ctk.set_appearance_mode("Dark")
-        ctk.set_default_color_theme("blue")
-        super().__init__()
+        self._appearance_mode = "Light"
+        ctk.set_appearance_mode(self._appearance_mode)
+        ctk.set_default_color_theme("green")
+        super().__init__(fg_color=COLOR_CANVAS)
 
         self.services = services if services is not None else build_app_services()
         self._closing = False
@@ -114,109 +139,141 @@ class PyWinGuardApp(ctk.CTk):
             ],
         ] = {}
         self._indeterminate_running = False
+        self._current_tab_key = "dashboard"
 
-        self.title("PyWinGuard — Security Scanner & PC Optimizer")
-        self.geometry("1120x720")
-        self.minsize(960, 620)
+        self.title("PyWinGuard")
+        self.geometry("1120x740")
+        self.minsize(960, 640)
         self.protocol("WM_DELETE_WINDOW", self.on_closing)
 
-        self.grid_columnconfigure(0, weight=0)
-        self.grid_columnconfigure(1, weight=1)
-        self.grid_rowconfigure(0, weight=1)
-        self.grid_rowconfigure(1, weight=0)
+        self.grid_columnconfigure(0, weight=1)
+        self.grid_rowconfigure(0, weight=0)
+        self.grid_rowconfigure(1, weight=1)
+        self.grid_rowconfigure(2, weight=0)
 
         self._nav_buttons: dict[str, ctk.CTkButton] = {}
         self._tabs: dict[str, ctk.CTkFrame] = {}
+        self.status_label: ctk.CTkLabel | None = None
+        self.progress_bar: ctk.CTkProgressBar | None = None
+        self.cancel_button: ctk.CTkButton | None = None
+        self.theme_toggle_btn: ctk.CTkButton | None = None
 
-        self._build_sidebar()
+        self._build_top_header()
+        self._build_footer_bar()
         self._build_content_area()
-        self._build_status_bar()
         self.select_tab("dashboard")
         self._poll_after_id = self.after(100, self._poll_task_events)
 
-    def _build_sidebar(self) -> None:
-        sidebar = ctk.CTkFrame(self, width=220, corner_radius=0)
-        sidebar.grid(row=0, column=0, sticky="nsew")
-        sidebar.grid_propagate(False)
-        sidebar.grid_rowconfigure(7, weight=1)
+    @property
+    def appearance_mode(self) -> str:
+        """Return the active theme mode ('Light' or 'Dark')."""
+        return self._appearance_mode
 
-        title_lbl = ctk.CTkLabel(
-            sidebar,
+    def _build_top_header(self) -> None:
+        header = ctk.CTkFrame(
+            self,
+            height=62,
+            corner_radius=0,
+            fg_color=COLOR_SURFACE,
+        )
+        header.grid(row=0, column=0, sticky="ew")
+        header.grid_propagate(False)
+        header.grid_columnconfigure(0, weight=1)
+        header.grid_columnconfigure(1, weight=0)
+        header.grid_columnconfigure(2, weight=1)
+
+        # Left: calm brand mark + title
+        brand = ctk.CTkFrame(header, fg_color="transparent")
+        brand.grid(row=0, column=0, padx=PAD_PAGE, sticky="w")
+
+        brand_badge = ctk.CTkLabel(
+            brand,
+            text="✦",
+            width=30,
+            height=30,
+            corner_radius=9,
+            fg_color=COLOR_HERO_BG,
+            text_color=COLOR_ACCENT,
+            font=font_heading(),
+        )
+        brand_badge.pack(side="left", padx=(0, 10))
+
+        ctk.CTkLabel(
+            brand,
             text="PyWinGuard",
-            font=ctk.CTkFont(size=22, weight="bold"),
+            font=font_heading(),
+            text_color=COLOR_TEXT,
+        ).pack(side="left")
+
+        # Center: pill navigation track
+        pill_track = ctk.CTkFrame(
+            header,
+            corner_radius=12,
+            fg_color=COLOR_PILL_TRACK,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
         )
-        title_lbl.grid(row=0, column=0, padx=20, pady=(20, 2), sticky="w")
-
-        subtitle_lbl = ctk.CTkLabel(
-            sidebar,
-            text=f"v{__version__} • MIT Open Source",
-            font=ctk.CTkFont(size=12),
-            text_color=("gray40", "gray70"),
-        )
-        subtitle_lbl.grid(row=1, column=0, padx=20, pady=(0, 14), sticky="w")
-
-        admin_frame = ctk.CTkFrame(sidebar, fg_color="transparent")
-        admin_frame.grid(row=2, column=0, padx=16, pady=(0, 18), sticky="ew")
-        admin_frame.grid_columnconfigure(0, weight=1)
-
-        elevated = is_admin()
-        badge_text = "Administrator" if elevated else "Standard User"
-        badge_color = "#16A34A" if elevated else "#D97706"
-        self.admin_badge = ctk.CTkLabel(
-            admin_frame,
-            text=badge_text,
-            fg_color=badge_color,
-            text_color="white",
-            corner_radius=6,
-            height=26,
-            font=ctk.CTkFont(size=12, weight="bold"),
-        )
-        self.admin_badge.grid(row=0, column=0, sticky="ew")
-
-        if not elevated:
-            elevate_btn = ctk.CTkButton(
-                admin_frame,
-                text="Elevate (Admin)",
-                height=28,
-                fg_color=("gray75", "gray28"),
-                hover_color=("gray65", "gray36"),
-                text_color=("gray10", "gray90"),
-                command=self.prompt_elevate,
-            )
-            elevate_btn.grid(row=1, column=0, pady=(6, 0), sticky="ew")
+        pill_track.grid(row=0, column=1, pady=10)
 
         nav_items = (
-            ("dashboard", "Dashboard"),
-            ("scanner", "Security Scanner"),
-            ("optimizer", "PC Optimizer"),
-            ("debloat", "Telemetry & Debloat"),
+            ("dashboard", "Overview"),
+            ("scanner", "Scanner"),
+            ("optimizer", "Optimizer"),
+            ("debloat", "Debloat"),
         )
-        for idx, (key, label) in enumerate(nav_items, start=3):
+        for idx, (key, label) in enumerate(nav_items):
             btn = ctk.CTkButton(
-                sidebar,
+                pill_track,
                 text=label,
-                height=38,
-                anchor="w",
-                corner_radius=8,
+                height=32,
+                width=94,
+                corner_radius=RADIUS_PILL,
+                font=font_body(bold=True),
                 command=lambda k=key: self.select_tab(k),
             )
-            btn.grid(row=idx, column=0, padx=16, pady=4, sticky="ew")
+            btn.grid(row=0, column=idx, padx=3, pady=3)
             self._nav_buttons[key] = btn
 
-        theme_label = ctk.CTkLabel(
-            sidebar,
-            text="Theme",
-            font=ctk.CTkFont(size=12, weight="bold"),
-        )
-        theme_label.grid(row=8, column=0, padx=20, pady=(8, 2), sticky="w")
+        # Right: privilege pill + compact Light/Dark toggle
+        right_controls = ctk.CTkFrame(header, fg_color="transparent")
+        right_controls.grid(row=0, column=2, padx=PAD_PAGE, sticky="e")
 
-        self.theme_menu = ctk.CTkOptionMenu(
-            sidebar,
-            values=["Dark", "Light", "System"],
-            command=self._on_theme_change,
+        elevated = is_admin()
+        self.admin_pill = ctk.CTkButton(
+            right_controls,
+            text="Admin" if elevated else "Standard",
+            height=30,
+            width=82,
+            corner_radius=RADIUS_CONTROL,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_HERO_BORDER if elevated else COLOR_BORDER,
+            fg_color=COLOR_HERO_BG if elevated else "transparent",
+            hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_ACCENT if elevated else COLOR_TEXT_MUTED,
+            font=font_small(bold=True),
+            command=self.prompt_elevate,
         )
-        self.theme_menu.set("Dark")
-        self.theme_menu.grid(row=9, column=0, padx=16, pady=(0, 18), sticky="ew")
+        self.admin_pill.pack(side="left", padx=(0, 8))
+
+        self.theme_toggle_btn = ctk.CTkButton(
+            right_controls,
+            text="☾",
+            width=34,
+            height=30,
+            corner_radius=RADIUS_CONTROL,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+            fg_color="transparent",
+            hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_body(bold=True),
+            command=self.toggle_theme,
+        )
+        self.theme_toggle_btn.pack(side="left")
+
+        # Subtle 1px bottom divider line
+        divider = ctk.CTkFrame(header, height=1, fg_color=COLOR_BORDER, corner_radius=0)
+        divider.place(relx=0, rely=1.0, relwidth=1.0, anchor="sw")
 
     def _build_content_area(self) -> None:
         from pywinguard.ui.tab_dashboard import DashboardTab
@@ -225,7 +282,7 @@ class PyWinGuardApp(ctk.CTk):
         from pywinguard.ui.tab_scanner import ScannerTab
 
         container = ctk.CTkFrame(self, corner_radius=0, fg_color="transparent")
-        container.grid(row=0, column=1, sticky="nsew", padx=12, pady=(12, 6))
+        container.grid(row=1, column=0, sticky="nsew", padx=PAD_PAGE, pady=(16, 12))
         container.grid_rowconfigure(0, weight=1)
         container.grid_columnconfigure(0, weight=1)
 
@@ -243,66 +300,106 @@ class PyWinGuardApp(ctk.CTk):
         for tab in self._tabs.values():
             tab.grid(row=0, column=0, sticky="nsew")
 
-    def _build_status_bar(self) -> None:
-        bar = ctk.CTkFrame(self, height=44, corner_radius=0)
-        bar.grid(row=1, column=0, columnspan=2, sticky="ew")
-        bar.grid_columnconfigure(0, weight=1)
+    def _build_footer_bar(self) -> None:
+        footer = ctk.CTkFrame(
+            self,
+            height=42,
+            corner_radius=0,
+            fg_color=COLOR_SURFACE,
+        )
+        footer.grid(row=2, column=0, sticky="ew")
+        footer.grid_propagate(False)
+        footer.grid_columnconfigure(0, weight=1)
+
+        divider = ctk.CTkFrame(footer, height=1, fg_color=COLOR_BORDER, corner_radius=0)
+        divider.place(relx=0, rely=0.0, relwidth=1.0, anchor="nw")
 
         self.status_label = ctk.CTkLabel(
-            bar,
-            text="Ready",
+            footer,
+            text=DEFAULT_SAFETY_NOTE,
             anchor="w",
-            font=ctk.CTkFont(size=12),
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
         )
-        self.status_label.grid(row=0, column=0, padx=(16, 12), pady=8, sticky="ew")
+        self.status_label.grid(row=0, column=0, padx=(PAD_PAGE, 12), pady=9, sticky="ew")
 
-        self.progress_bar = ctk.CTkProgressBar(bar, width=220, mode="determinate")
+        self.progress_bar = ctk.CTkProgressBar(
+            footer,
+            width=190,
+            height=7,
+            mode="determinate",
+            fg_color=COLOR_PILL_TRACK,
+            progress_color=COLOR_ACCENT,
+        )
         self.progress_bar.set(0.0)
-        self.progress_bar.grid(row=0, column=1, padx=(0, 12), pady=8)
+        self.progress_bar.grid(row=0, column=1, padx=(0, 10), pady=9)
+        self.progress_bar.grid_remove()
 
         self.cancel_button = ctk.CTkButton(
-            bar,
+            footer,
             text="Cancel",
-            width=90,
-            height=28,
-            state="disabled",
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
+            width=76,
+            height=26,
+            corner_radius=8,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_DANGER_BORDER,
+            fg_color="transparent",
+            hover_color=COLOR_DANGER_GHOST_HOVER,
+            text_color=COLOR_DANGER,
+            font=font_small(bold=True),
             command=self.cancel_active_tasks,
         )
-        self.cancel_button.grid(row=0, column=2, padx=(0, 16), pady=8)
+        self.cancel_button.grid(row=0, column=2, padx=(0, PAD_PAGE), pady=8)
+        self.cancel_button.grid_remove()
 
-    def _on_theme_change(self, mode: str) -> None:
-        ctk.set_appearance_mode(mode)
+    def toggle_theme(self) -> None:
+        """Switch between Light and Dark themes and repaint theme-aware canvases."""
+        next_mode = "Dark" if self._appearance_mode == "Light" else "Light"
+        self.set_theme_mode(next_mode)
+
+    def set_theme_mode(self, mode: str) -> None:
+        """Apply ``Light`` or ``Dark`` mode consistently across the app."""
+        normalized = "Dark" if mode.lower() == "dark" else "Light"
+        self._appearance_mode = normalized
+        ctk.set_appearance_mode(normalized)
+        if self.theme_toggle_btn is not None:
+            self.theme_toggle_btn.configure(text="☀" if normalized == "Dark" else "☾")
+        if hasattr(self, "dashboard_tab"):
+            self.dashboard_tab.redraw_hero_illustration()
 
     def select_tab(self, key: str) -> None:
-        """Show the selected tab and highlight its sidebar navigation button."""
-        if key not in self._tabs:
+        """Show the selected tab and highlight its top navigation pill."""
+        canonical = "dashboard" if key == "overview" else key
+        if canonical not in self._tabs:
             return
-        self._tabs[key].tkraise()
+        self._current_tab_key = canonical
+        self._tabs[canonical].tkraise()
         for nav_key, btn in self._nav_buttons.items():
-            if nav_key == key:
+            if nav_key == canonical:
                 btn.configure(
-                    fg_color=("#1D4ED8", "#2563EB"),
-                    text_color="white",
+                    fg_color=COLOR_ACCENT,
+                    hover_color=COLOR_ACCENT_HOVER,
+                    text_color=COLOR_ACCENT_TEXT,
                 )
             else:
                 btn.configure(
                     fg_color="transparent",
-                    text_color=("gray15", "gray85"),
+                    hover_color=COLOR_PILL_HOVER,
+                    text_color=COLOR_TEXT_MUTED,
                 )
 
     def prompt_elevate(self) -> bool:
         """Ask the user to relaunch PyWinGuard with UAC Administrator elevation."""
         if is_admin():
             messagebox.showinfo(
-                "Already Elevated", "PyWinGuard is already running as Administrator."
+                "Already Elevated",
+                "PyWinGuard is already running as Administrator.",
             )
             return True
 
         confirmed = messagebox.askyesno(
             "Administrator Elevation",
-            "Restart PyWinGuard as Administrator to perform system-wide changes?",
+            "Restart PyWinGuard as Administrator to apply system-wide changes?",
         )
         if not confirmed:
             return False
@@ -318,8 +415,29 @@ class PyWinGuardApp(ctk.CTk):
         return False
 
     def set_status(self, message: str) -> None:
-        """Update the bottom status bar text."""
-        self.status_label.configure(text=message)
+        """Update the calm bottom footer text."""
+        if self.status_label is not None:
+            self.status_label.configure(text=message)
+
+    def _show_progress_controls(self) -> None:
+        if self.progress_bar is not None:
+            self.progress_bar.grid()
+        if self.cancel_button is not None:
+            self.cancel_button.configure(state="normal")
+            self.cancel_button.grid()
+
+    def _hide_progress_controls(self, status_text: str) -> None:
+        if self.progress_bar is not None:
+            if self._indeterminate_running:
+                self.progress_bar.stop()
+                self._indeterminate_running = False
+            self.progress_bar.configure(mode="determinate")
+            self.progress_bar.set(0.0)
+            self.progress_bar.grid_remove()
+        if self.cancel_button is not None:
+            self.cancel_button.configure(state="disabled")
+            self.cancel_button.grid_remove()
+        self.set_status(status_text)
 
     def run_background_task(
         self,
@@ -338,9 +456,9 @@ class PyWinGuardApp(ctk.CTk):
             return None
 
         self._active_tasks[handle.task_id] = (label, on_complete, on_error)
-        self.status_label.configure(text=f"Running: {label}...")
-        self.cancel_button.configure(state="normal")
-        if not self._indeterminate_running:
+        self.set_status(f"Running {label}...")
+        self._show_progress_controls()
+        if self.progress_bar is not None and not self._indeterminate_running:
             self.progress_bar.configure(mode="indeterminate")
             self.progress_bar.start()
             self._indeterminate_running = True
@@ -351,17 +469,9 @@ class PyWinGuardApp(ctk.CTk):
         if not self._active_tasks:
             return
         self.services.task_runner.cancel_all()
-        self.status_label.configure(text="Cancelling active task...")
-        self.cancel_button.configure(state="disabled")
-
-    def _finish_progress_indicator(self, status_text: str) -> None:
-        if self._indeterminate_running:
-            self.progress_bar.stop()
-            self._indeterminate_running = False
-        self.progress_bar.configure(mode="determinate")
-        self.progress_bar.set(0.0)
-        self.cancel_button.configure(state="disabled")
-        self.status_label.configure(text=status_text)
+        self.set_status("Cancelling task...")
+        if self.cancel_button is not None:
+            self.cancel_button.configure(state="disabled")
 
     def _poll_task_events(self) -> None:
         if self._closing:
@@ -369,8 +479,8 @@ class PyWinGuardApp(ctk.CTk):
 
         for event in self.services.task_runner.poll_events():
             if isinstance(event, TaskProgressEvent):
-                self.status_label.configure(text=event.message)
-                if event.total > 0:
+                self.set_status(event.message)
+                if event.total > 0 and self.progress_bar is not None:
                     if self._indeterminate_running:
                         self.progress_bar.stop()
                         self._indeterminate_running = False
@@ -381,15 +491,19 @@ class PyWinGuardApp(ctk.CTk):
                 task_meta = self._active_tasks.pop(event.task_id, None)
                 label = task_meta[0] if task_meta else "Task"
                 if not self._active_tasks:
-                    msg = f"{label} cancelled." if event.cancelled else f"{label} complete."
-                    self._finish_progress_indicator(msg)
+                    msg = (
+                        f"{label} cancelled · {DEFAULT_SAFETY_NOTE}"
+                        if event.cancelled
+                        else DEFAULT_SAFETY_NOTE
+                    )
+                    self._hide_progress_controls(msg)
                 if task_meta and task_meta[1] is not None:
                     task_meta[1](event.result, event.cancelled)
             elif isinstance(event, TaskFailedEvent):
                 task_meta = self._active_tasks.pop(event.task_id, None)
                 label = task_meta[0] if task_meta else "Task"
                 if not self._active_tasks:
-                    self._finish_progress_indicator(f"{label} failed: {event.error}")
+                    self._hide_progress_controls(f"{label} failed: {event.error}")
                 if task_meta and task_meta[2] is not None:
                     task_meta[2](event.error)
                 else:

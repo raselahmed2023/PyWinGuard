@@ -1,4 +1,4 @@
-"""Telemetry & Debloat tab: Minimal/Standard/Custom presets, backups, and Restore Point."""
+"""Debloat tab: calm Minimal/Standard/Custom presets, auto-backup, and Restore Point."""
 
 from __future__ import annotations
 
@@ -14,7 +14,36 @@ from pywinguard.debloat.telemetry import (
     DebloatRevertResult,
     TelemetryTweak,
 )
-from pywinguard.ui.app import RISK_COLORS, format_bytes
+from pywinguard.ui.app import format_bytes
+from pywinguard.ui.theme import (
+    BORDER_WIDTH,
+    COLOR_ACCENT,
+    COLOR_ACCENT_HOVER,
+    COLOR_ACCENT_TEXT,
+    COLOR_BORDER,
+    COLOR_DANGER,
+    COLOR_DANGER_BORDER,
+    COLOR_DANGER_GHOST_HOVER,
+    COLOR_HERO_BG,
+    COLOR_HERO_BORDER,
+    COLOR_PILL_HOVER,
+    COLOR_PILL_TRACK,
+    COLOR_SUCCESS,
+    COLOR_SURFACE,
+    COLOR_SURFACE_SUBTLE,
+    COLOR_TEXT,
+    COLOR_TEXT_MUTED,
+    COLOR_WARNING,
+    COLOR_WARNING_SOFT,
+    PAD_CARD,
+    PAD_GAP,
+    RADIUS_CARD,
+    RADIUS_CONTROL,
+    RISK_COLORS,
+    font_body,
+    font_heading,
+    font_small,
+)
 
 if TYPE_CHECKING:
     from pywinguard.ui.app import PyWinGuardApp
@@ -41,246 +70,342 @@ class DebloatTab(ctk.CTkFrame):
         self._backup_map: dict[str, RegistryBackupInfo] = {}
 
         self.grid_columnconfigure(0, weight=1)
-        self.grid_rowconfigure(3, weight=1)
+        self.grid_rowconfigure(1, weight=1)
 
-        self._build_header_and_presets()
-        self._build_safety_and_backup_bar()
-        self._build_action_bar()
-        self._build_lists_tabview()
+        self._build_top_controls()
+        self._build_lists_card()
 
         self._apply_preset_selection("Standard")
         self.refresh_backups()
         self.refresh_statuses()
 
-    def _build_header_and_presets(self) -> None:
-        top = ctk.CTkFrame(self, fg_color="transparent")
-        top.grid(row=0, column=0, padx=8, pady=(4, 8), sticky="ew")
-        top.grid_columnconfigure(0, weight=1)
+    def _build_top_controls(self) -> None:
+        card = ctk.CTkFrame(
+            self,
+            corner_radius=RADIUS_CARD,
+            fg_color=COLOR_SURFACE,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+        )
+        card.grid(row=0, column=0, pady=(0, PAD_GAP), sticky="ew")
+        card.grid_columnconfigure(0, weight=1)
 
+        # Row 0: Preset bar + Refresh
+        top_row = ctk.CTkFrame(card, fg_color="transparent")
+        top_row.grid(row=0, column=0, padx=PAD_CARD, pady=(14, 10), sticky="ew")
+        top_row.grid_columnconfigure(0, weight=1)
+
+        title_col = ctk.CTkFrame(top_row, fg_color="transparent")
+        title_col.grid(row=0, column=0, sticky="w")
         ctk.CTkLabel(
-            top,
-            text="Telemetry & Bloatware Presets",
-            font=ctk.CTkFont(size=22, weight="bold"),
-        ).grid(row=0, column=0, sticky="w")
+            title_col,
+            text="Privacy & Debloat",
+            font=font_heading(),
+            text_color=COLOR_TEXT,
+        ).pack(anchor="w")
+        self.preset_hint_label = ctk.CTkLabel(
+            title_col,
+            text="Reversible tweaks with automatic JSON backup (<100 KB)",
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
+        )
+        self.preset_hint_label.pack(anchor="w")
 
         self.preset_selector = ctk.CTkSegmentedButton(
-            top,
+            top_row,
             values=["Minimal", "Standard", "Custom"],
+            corner_radius=RADIUS_CONTROL,
+            fg_color=COLOR_PILL_TRACK,
+            selected_color=COLOR_ACCENT,
+            selected_hover_color=COLOR_ACCENT_HOVER,
+            unselected_color=COLOR_PILL_TRACK,
+            unselected_hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_small(bold=True),
             command=self._apply_preset_selection,
         )
         self.preset_selector.set("Standard")
         self.preset_selector.grid(row=0, column=1, padx=(0, 8))
 
         ctk.CTkButton(
-            top,
-            text="Refresh Status",
-            width=115,
+            top_row,
+            text="Refresh",
+            width=78,
+            height=30,
+            corner_radius=RADIUS_CONTROL,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+            fg_color="transparent",
+            hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_small(bold=True),
             command=self.refresh_statuses,
         ).grid(row=0, column=2)
 
-    def _build_safety_and_backup_bar(self) -> None:
-        safety = ctk.CTkFrame(self, corner_radius=10)
-        safety.grid(row=1, column=0, padx=8, pady=(0, 8), sticky="ew")
-        safety.grid_columnconfigure(0, weight=1)
+        # Row 1: Safety + Backup restore + Action buttons
+        safety_row = ctk.CTkFrame(
+            card,
+            corner_radius=10,
+            fg_color=COLOR_HERO_BG,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_HERO_BORDER,
+        )
+        safety_row.grid(row=1, column=0, padx=PAD_CARD, pady=(0, 10), sticky="ew")
+        safety_row.grid_columnconfigure(1, weight=1)
 
         ctk.CTkLabel(
-            safety,
-            text=(
-                "Safety: A lightweight JSON registry backup (<100 KB) is automatically saved "
-                "before any registry tweak is applied for 1-click Undo."
-            ),
-            font=ctk.CTkFont(size=12, weight="bold"),
-            text_color="#16A34A",
-            anchor="w",
-        ).grid(row=0, column=0, columnspan=2, padx=14, pady=(10, 4), sticky="ew")
+            safety_row,
+            text="Auto-backup <100 KB before edits",
+            font=font_small(bold=True),
+            text_color=COLOR_ACCENT,
+        ).grid(row=0, column=0, padx=12, pady=8, sticky="w")
 
         # Unchecked by default per SPEC.md
         self.restore_point_var = ctk.BooleanVar(value=False)
         ctk.CTkCheckBox(
-            safety,
-            text="Create Windows System Restore Point before applying",
+            safety_row,
+            text="Create System Restore Point",
             variable=self.restore_point_var,
-        ).grid(row=1, column=0, columnspan=2, padx=14, pady=(2, 8), sticky="w")
+            font=font_small(),
+            text_color=COLOR_TEXT,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+        ).grid(row=0, column=1, padx=8, pady=8, sticky="w")
 
-        backup_row = ctk.CTkFrame(safety, fg_color="transparent")
-        backup_row.grid(row=2, column=0, columnspan=2, padx=14, pady=(0, 10), sticky="ew")
-        backup_row.grid_columnconfigure(1, weight=1)
+        action_row = ctk.CTkFrame(card, fg_color="transparent")
+        action_row.grid(row=2, column=0, padx=PAD_CARD, pady=(0, 14), sticky="ew")
+        action_row.grid_columnconfigure(0, weight=1)
 
-        ctk.CTkLabel(
-            backup_row,
-            text="Saved Backups:",
-            font=ctk.CTkFont(size=12, weight="bold"),
-        ).grid(row=0, column=0, padx=(0, 8))
-
-        self.backup_menu = ctk.CTkOptionMenu(backup_row, values=["No backups found"])
-        self.backup_menu.grid(row=0, column=1, padx=(0, 8), sticky="ew")
-
-        ctk.CTkButton(
-            backup_row,
-            text="Undo / Revert Backup",
-            width=165,
-            fg_color="#D97706",
-            hover_color="#B45309",
-            command=self._on_revert_backup,
-        ).grid(row=0, column=2)
-
-    def _build_action_bar(self) -> None:
-        bar = ctk.CTkFrame(self, fg_color="transparent")
-        bar.grid(row=2, column=0, padx=8, pady=(0, 8), sticky="ew")
-        bar.grid_columnconfigure(2, weight=1)
-
-        ctk.CTkButton(
-            bar,
-            text="Apply Selected Tweaks",
-            height=34,
-            fg_color="#2563EB",
-            hover_color="#1D4ED8",
-            command=self._on_apply_tweaks,
-        ).grid(row=0, column=0, padx=(0, 8))
-
-        ctk.CTkButton(
-            bar,
-            text="Remove Selected Bloatware",
-            height=34,
-            fg_color="#DC2626",
-            hover_color="#B91C1C",
-            command=self._on_remove_bloatware,
-        ).grid(row=0, column=1, padx=(0, 12))
-
-        self.preset_hint_label = ctk.CTkLabel(
-            bar,
-            text="",
-            anchor="w",
-            font=ctk.CTkFont(size=12),
-            text_color=("gray35", "gray75"),
+        self.backup_menu = ctk.CTkOptionMenu(
+            action_row,
+            values=["No backups found"],
+            height=32,
+            corner_radius=RADIUS_CONTROL,
+            fg_color=COLOR_SURFACE_SUBTLE,
+            button_color=COLOR_PILL_TRACK,
+            button_hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_small(),
         )
-        self.preset_hint_label.grid(row=0, column=2, sticky="ew")
+        self.backup_menu.grid(row=0, column=0, padx=(0, 8), sticky="ew")
 
-    def _build_lists_tabview(self) -> None:
-        self.tabview = ctk.CTkTabview(self)
-        self.tabview.grid(row=3, column=0, padx=8, pady=(0, 8), sticky="nsew")
+        ctk.CTkButton(
+            action_row,
+            text="Revert Backup",
+            width=114,
+            height=32,
+            corner_radius=RADIUS_CONTROL,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+            fg_color="transparent",
+            hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_small(bold=True),
+            command=self._on_revert_backup,
+        ).grid(row=0, column=1, padx=(0, 8))
 
-        tweaks_tab = self.tabview.add(f"Telemetry Tweaks ({len(self._tweaks)})")
-        tweaks_tab.grid_columnconfigure(0, weight=1)
-        tweaks_tab.grid_rowconfigure(0, weight=1)
+        ctk.CTkButton(
+            action_row,
+            text="Apply Tweaks",
+            width=122,
+            height=32,
+            corner_radius=RADIUS_CONTROL,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
+            text_color=COLOR_ACCENT_TEXT,
+            font=font_small(bold=True),
+            command=self._on_apply_tweaks,
+        ).grid(row=0, column=2, padx=(0, 8))
 
-        self.tweaks_scroll = ctk.CTkScrollableFrame(tweaks_tab)
-        self.tweaks_scroll.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
+        ctk.CTkButton(
+            action_row,
+            text="Remove Apps",
+            width=116,
+            height=32,
+            corner_radius=RADIUS_CONTROL,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_DANGER_BORDER,
+            fg_color="transparent",
+            hover_color=COLOR_DANGER_GHOST_HOVER,
+            text_color=COLOR_DANGER,
+            font=font_small(bold=True),
+            command=self._on_remove_bloatware,
+        ).grid(row=0, column=3)
+
+    def _build_lists_card(self) -> None:
+        card = ctk.CTkFrame(
+            self,
+            corner_radius=RADIUS_CARD,
+            fg_color=COLOR_SURFACE,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+        )
+        card.grid(row=1, column=0, sticky="nsew")
+        card.grid_columnconfigure(0, weight=1)
+        card.grid_rowconfigure(1, weight=1)
+
+        tweaks_label = f"Telemetry Tweaks ({len(self._tweaks)})"
+        apps_label = f"UWP Apps ({len(self._apps)})"
+        self._tweaks_tab_label = tweaks_label
+        self._apps_tab_label = apps_label
+
+        bar = ctk.CTkFrame(card, fg_color="transparent")
+        bar.grid(row=0, column=0, padx=18, pady=(12, 6), sticky="ew")
+
+        self.list_switcher = ctk.CTkSegmentedButton(
+            bar,
+            values=[tweaks_label, apps_label],
+            corner_radius=RADIUS_CONTROL,
+            fg_color=COLOR_PILL_TRACK,
+            selected_color=COLOR_ACCENT,
+            selected_hover_color=COLOR_ACCENT_HOVER,
+            unselected_color=COLOR_PILL_TRACK,
+            unselected_hover_color=COLOR_PILL_HOVER,
+            text_color=COLOR_TEXT,
+            font=font_small(bold=True),
+            command=self._switch_list_view,
+        )
+        self.list_switcher.set(tweaks_label)
+        self.list_switcher.pack(anchor="w")
+
+        self.tweaks_scroll = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        self.tweaks_scroll.grid(row=1, column=0, padx=12, pady=(0, 12), sticky="nsew")
         self.tweaks_scroll.grid_columnconfigure(0, weight=1)
-
         for idx, tweak in enumerate(self._tweaks):
             self._render_tweak_row(idx, tweak)
 
-        apps_tab = self.tabview.add(f"UWP Bloatware ({len(self._apps)})")
-        apps_tab.grid_columnconfigure(0, weight=1)
-        apps_tab.grid_rowconfigure(0, weight=1)
-
-        self.apps_scroll = ctk.CTkScrollableFrame(apps_tab)
-        self.apps_scroll.grid(row=0, column=0, padx=4, pady=4, sticky="nsew")
+        self.apps_scroll = ctk.CTkScrollableFrame(card, fg_color="transparent")
+        self.apps_scroll.grid(row=1, column=0, padx=12, pady=(0, 12), sticky="nsew")
         self.apps_scroll.grid_columnconfigure(0, weight=1)
-
         for idx, app in enumerate(self._apps):
             self._render_app_row(idx, app)
 
+        self.tweaks_scroll.tkraise()
+
+    def _switch_list_view(self, view: str) -> None:
+        if view == self._apps_tab_label:
+            self.apps_scroll.tkraise()
+        else:
+            self.tweaks_scroll.tkraise()
+
     def _render_tweak_row(self, row_idx: int, tweak: TelemetryTweak) -> None:
-        row = ctk.CTkFrame(self.tweaks_scroll, corner_radius=8)
+        row = ctk.CTkFrame(
+            self.tweaks_scroll,
+            corner_radius=10,
+            fg_color=COLOR_SURFACE_SUBTLE,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+        )
         row.grid(row=row_idx, column=0, padx=4, pady=3, sticky="ew")
         row.grid_columnconfigure(0, weight=1)
 
         var = ctk.BooleanVar(value=False)
         self._tweak_vars[tweak.id] = var
 
-        cb = ctk.CTkCheckBox(
+        ctk.CTkCheckBox(
             row,
             text=tweak.name,
             variable=var,
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=font_body(bold=True),
+            text_color=COLOR_TEXT,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
             command=self._mark_custom_mode,
-        )
-        cb.grid(row=0, column=0, padx=10, pady=(8, 2), sticky="w")
+        ).grid(row=0, column=0, padx=12, pady=(10, 2), sticky="w")
 
         badges = ctk.CTkFrame(row, fg_color="transparent")
-        badges.grid(row=0, column=1, padx=10, pady=(8, 2), sticky="e")
+        badges.grid(row=0, column=1, padx=12, pady=(10, 2), sticky="e")
 
         ctk.CTkLabel(
             badges,
             text=tweak.preset.upper(),
-            fg_color=("gray75", "gray28"),
-            corner_radius=5,
+            fg_color=COLOR_PILL_TRACK,
+            text_color=COLOR_TEXT_MUTED,
+            corner_radius=6,
             width=72,
             height=22,
-            font=ctk.CTkFont(size=10, weight="bold"),
+            font=font_small(bold=True),
         ).pack(side="left", padx=3)
 
         if tweak.requires_admin:
             ctk.CTkLabel(
                 badges,
                 text="ADMIN",
-                fg_color="#D97706",
-                text_color="white",
-                corner_radius=5,
-                width=54,
+                fg_color=COLOR_WARNING_SOFT,
+                text_color=COLOR_WARNING,
+                corner_radius=6,
+                width=52,
                 height=22,
-                font=ctk.CTkFont(size=10, weight="bold"),
+                font=font_small(bold=True),
             ).pack(side="left", padx=3)
 
         status_lbl = ctk.CTkLabel(
             badges,
             text="Unknown",
-            width=76,
-            font=ctk.CTkFont(size=11),
-            text_color=("gray40", "gray70"),
+            width=74,
+            anchor="e",
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
         )
         status_lbl.pack(side="left", padx=(6, 0))
         self._tweak_status_labels[tweak.id] = status_lbl
 
         ctk.CTkLabel(
             row,
-            text=f"{tweak.description} ({tweak.hive}\\{tweak.path}\\{tweak.value_name})",
+            text=tweak.description,
             wraplength=760,
             justify="left",
             anchor="w",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray35", "gray75"),
-        ).grid(row=1, column=0, columnspan=2, padx=36, pady=(0, 8), sticky="ew")
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
+        ).grid(row=1, column=0, columnspan=2, padx=38, pady=(0, 10), sticky="ew")
 
     def _render_app_row(self, row_idx: int, app: BloatwareApp) -> None:
-        row = ctk.CTkFrame(self.apps_scroll, corner_radius=8)
+        row = ctk.CTkFrame(
+            self.apps_scroll,
+            corner_radius=10,
+            fg_color=COLOR_SURFACE_SUBTLE,
+            border_width=BORDER_WIDTH,
+            border_color=COLOR_BORDER,
+        )
         row.grid(row=row_idx, column=0, padx=4, pady=3, sticky="ew")
         row.grid_columnconfigure(0, weight=1)
 
         var = ctk.BooleanVar(value=False)
         self._app_vars[app.id] = var
 
-        cb = ctk.CTkCheckBox(
+        ctk.CTkCheckBox(
             row,
-            text=f"{app.name} ({app.package_name})",
+            text=f"{app.name}  ({app.package_name})",
             variable=var,
-            font=ctk.CTkFont(size=13, weight="bold"),
+            font=font_body(bold=True),
+            text_color=COLOR_TEXT,
+            fg_color=COLOR_ACCENT,
+            hover_color=COLOR_ACCENT_HOVER,
             command=self._mark_custom_mode,
-        )
-        cb.grid(row=0, column=0, padx=10, pady=(8, 2), sticky="w")
+        ).grid(row=0, column=0, padx=12, pady=(10, 2), sticky="w")
 
         badges = ctk.CTkFrame(row, fg_color="transparent")
-        badges.grid(row=0, column=1, padx=10, pady=(8, 2), sticky="e")
+        badges.grid(row=0, column=1, padx=12, pady=(10, 2), sticky="e")
 
         ctk.CTkLabel(
             badges,
-            text=f"RISK: {app.risk.upper()}",
-            fg_color=RISK_COLORS.get(app.risk.lower(), "#4B5563"),
-            text_color="white",
-            corner_radius=5,
-            width=82,
+            text=app.risk.upper(),
+            fg_color=RISK_COLORS.get(app.risk.lower(), COLOR_TEXT_MUTED),
+            text_color=COLOR_ACCENT_TEXT,
+            corner_radius=6,
+            width=58,
             height=22,
-            font=ctk.CTkFont(size=10, weight="bold"),
+            font=font_small(bold=True),
         ).pack(side="left", padx=3)
 
         status_lbl = ctk.CTkLabel(
             badges,
             text="Checking...",
-            width=88,
-            font=ctk.CTkFont(size=11),
-            text_color=("gray40", "gray70"),
+            width=84,
+            anchor="e",
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
         )
         status_lbl.pack(side="left", padx=(6, 0))
         self._app_status_labels[app.id] = status_lbl
@@ -291,18 +416,18 @@ class DebloatTab(ctk.CTkFrame):
             wraplength=760,
             justify="left",
             anchor="w",
-            font=ctk.CTkFont(size=11),
-            text_color=("gray35", "gray75"),
-        ).grid(row=1, column=0, columnspan=2, padx=36, pady=(0, 8), sticky="ew")
+            font=font_small(),
+            text_color=COLOR_TEXT_MUTED,
+        ).grid(row=1, column=0, columnspan=2, padx=38, pady=(0, 10), sticky="ew")
 
     def _mark_custom_mode(self) -> None:
         self.preset_selector.set("Custom")
-        self.preset_hint_label.configure(text="Custom selection active.")
+        self.preset_hint_label.configure(text="Custom selection active")
 
     def _apply_preset_selection(self, choice: str) -> None:
         normalized = choice.lower()
         if normalized == "custom":
-            self.preset_hint_label.configure(text="Custom selection: toggle individual items.")
+            self.preset_hint_label.configure(text="Custom selection · toggle items individually")
             return
 
         selected_tweaks = {
@@ -318,16 +443,13 @@ class DebloatTab(ctk.CTkFrame):
 
         if normalized == "minimal":
             self.preset_hint_label.configure(
-                text=(
-                    f"Minimal: {len(selected_tweaks)} safe privacy tweaks; "
-                    "keeps Store & apps intact."
-                )
+                text=f"Minimal · {len(selected_tweaks)} privacy tweaks, keeps all apps"
             )
         else:
             self.preset_hint_label.configure(
                 text=(
-                    f"Standard: {len(selected_tweaks)} telemetry tweaks + "
-                    f"{len(selected_apps)} low-risk bloatware apps."
+                    f"Standard · {len(selected_tweaks)} telemetry tweaks, "
+                    f"{len(selected_apps)} bloatware apps"
                 )
             )
 
@@ -357,11 +479,11 @@ class DebloatTab(ctk.CTkFrame):
                 continue
             status = tm.get_tweak_status(tweak)
             if status is True:
-                lbl.configure(text="Applied", text_color="#16A34A")
+                lbl.configure(text="Applied", text_color=COLOR_SUCCESS)
             elif status is False:
-                lbl.configure(text="Default", text_color=("gray40", "gray70"))
+                lbl.configure(text="Default", text_color=COLOR_TEXT_MUTED)
             else:
-                lbl.configure(text="Unavailable", text_color=("gray45", "gray60"))
+                lbl.configure(text="Unavailable", text_color=COLOR_TEXT_MUTED)
 
         def _done(detected: list[BloatwareApp], cancelled: bool) -> None:
             if cancelled:
@@ -371,14 +493,14 @@ class DebloatTab(ctk.CTkFrame):
                 if lbl is None:
                     continue
                 if app.installed is True:
-                    lbl.configure(text="Installed", text_color="#D97706")
+                    lbl.configure(text="Installed", text_color=COLOR_WARNING)
                 elif app.installed is False:
-                    lbl.configure(text="Not Installed", text_color="#16A34A")
+                    lbl.configure(text="Removed", text_color=COLOR_SUCCESS)
                 else:
-                    lbl.configure(text="Unknown", text_color=("gray45", "gray60"))
+                    lbl.configure(text="Unknown", text_color=COLOR_TEXT_MUTED)
 
         self.app.run_background_task(
-            "Detect Installed UWP Apps",
+            "Detect UWP Apps",
             self.app.services.bloatware_manager.detect_installed_apps,
             self._apps,
             on_complete=_done,
@@ -428,7 +550,7 @@ class DebloatTab(ctk.CTkFrame):
                 messagebox.showinfo("Tweaks Applied", msg)
 
         self.app.run_background_task(
-            "Apply Telemetry Tweaks",
+            "Apply Tweaks",
             self.app.services.telemetry_manager.apply_tweaks,
             selected,
             create_restore_point_flag=create_rp,
@@ -445,17 +567,17 @@ class DebloatTab(ctk.CTkFrame):
         if not is_admin():
             if messagebox.askyesno(
                 "Administrator Recommended",
-                "Removing pre-installed and provisioned UWP bloatware packages works best "
-                "with Administrator privileges.\n\nRestart PyWinGuard as Administrator now?",
+                "Removing pre-installed and provisioned UWP packages requires "
+                "Administrator privileges.\n\nRestart PyWinGuard as Administrator now?",
             ):
                 self.app.prompt_elevate()
             return
 
         if not messagebox.askyesno(
-            "Confirm UWP App Removal",
-            f"Remove {len(selected)} selected UWP bloatware package(s)?\n\n"
+            "Confirm App Removal",
+            f"Remove {len(selected)} selected UWP app(s)?\n\n"
             "Core Windows apps (Store, Terminal, Defender, Calculator, Notepad, Photos) "
-            "are protected and never removed.",
+            "are protected.",
         ):
             return
 
@@ -470,12 +592,12 @@ class DebloatTab(ctk.CTkFrame):
                 msg += f"\nFailed ({len(result.failed)}): " + "; ".join(
                     f"{k}: {v}" for k, v in result.failed.items()
                 )
-                messagebox.showwarning("Bloatware Removal Summary", msg)
+                messagebox.showwarning("Removal Summary", msg)
             else:
-                messagebox.showinfo("Bloatware Removed", msg)
+                messagebox.showinfo("Apps Removed", msg)
 
         self.app.run_background_task(
-            "Remove Selected Bloatware",
+            "Remove Apps",
             self.app.services.bloatware_manager.remove_apps,
             selected,
             on_complete=_done,
@@ -489,7 +611,7 @@ class DebloatTab(ctk.CTkFrame):
             return
 
         if not messagebox.askyesno(
-            "Confirm Undo / Revert",
+            "Confirm Revert",
             f"Restore original registry values from:\n{info.filename}?",
         ):
             return
@@ -508,7 +630,7 @@ class DebloatTab(ctk.CTkFrame):
                 messagebox.showinfo("Backup Reverted", msg)
 
         self.app.run_background_task(
-            "Revert Registry Backup",
+            "Revert Backup",
             self.app.services.telemetry_manager.revert_from_backup,
             info.backup_path,
             on_complete=_done,

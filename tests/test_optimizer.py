@@ -263,7 +263,10 @@ def test_memory_snapshot_and_protected_process_denylist(
     assert snap.cpu_percent == 23.4
     assert snap.ram_used_gb == 8.0
     assert snap.ram_total_gb == 16.0
+    assert snap.ram_free_gb == 8.0
+    assert snap.disk_free_gb >= 0.0
     assert snap.ram_percent == 50.0
+    assert {"memcompression", "msmpeng.exe"}.issubset(PROTECTED_PROCESS_NAMES)
     assert [p.name for p in snap.top_processes] == ["chrome.exe", "svchost.exe"]
     assert snap.top_processes[0].protected is False
     assert snap.top_processes[1].protected is True
