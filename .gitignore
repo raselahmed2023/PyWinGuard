@@ -15,6 +15,7 @@ dist/
 *.egg-info/
 .eggs/
 *.spec
+!pywinguard.spec
 *.exe
 
 # Testing, linting & type caches

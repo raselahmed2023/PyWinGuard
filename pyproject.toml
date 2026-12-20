@@ -6,6 +6,7 @@ build-backend = "setuptools.build_meta"
 name = "pywinguard"
 version = "0.1.0"
 description = "Free, open-source, data-driven Windows 10/11 developer security scanner and PC optimizer."
+readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
 requires-python = ">=3.11"
