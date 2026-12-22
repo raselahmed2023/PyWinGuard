@@ -1,103 +1,137 @@
 # PyWinGuard
 
+**Find out whether a repo is booby-trapped before you open it, and clean up your Windows PC with the same tool.**
+
 [![CI](https://github.com/raselahmed2023/PyWinGuard/actions/workflows/ci.yml/badge.svg)](https://github.com/raselahmed2023/PyWinGuard/actions/workflows/ci.yml)
-[![Release Build](https://github.com/raselahmed2023/PyWinGuard/actions/workflows/build.yml/badge.svg)](https://github.com/raselahmed2023/PyWinGuard/actions/workflows/build.yml)
+[![Latest release](https://img.shields.io/github/v/release/raselahmed2023/PyWinGuard?color=2D6A4F)](https://github.com/raselahmed2023/PyWinGuard/releases/latest)
 [![License: MIT](https://img.shields.io/badge/License-MIT-2D6A4F.svg)](LICENSE)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](pyproject.toml)
 [![Platform: Windows 10/11](https://img.shields.io/badge/Platform-Windows%2010%20%2F%2011-lightgrey.svg)](#quick-start)
+[![PRs welcome](https://img.shields.io/badge/PRs-welcome-2D6A4F.svg)](#contribute)
 
-**PyWinGuard** is a free, open-source, data-driven desktop utility for Windows 10/11 developers. It combines a read-only **Supply-Chain Security Scanner** (for local repositories, Windows persistence, and optional GitHub audits) with a calm, reversible **Windows PC Optimizer & Debloater**.
+In November 2026, attackers using stolen GitHub accounts sent probe pull requests to [more than 61,000 repositories](https://labs.cloudsecurityalliance.org/research/csa-research-note-wfx-github-ci-secret-stealer-20261112-csa/), looking for CI secrets to steal. Other campaigns hide code in a VS Code task that runs [when you open the folder](https://socket.dev/blog/polinrider-github-packagist), or in a "font" that is really a script.
 
-> **Screenshot Placeholder:** A preview of PyWinGuard's cozy Light/Dark Overview, Scanner, Optimizer, and Debloat views will be added in a later release.
+PyWinGuard is a free, open-source Windows app that looks for the known signs of these attacks in your folders, your git history, your GitHub repositories and your Windows startup items. Scans never change anything.
 
----
+![Scanner tab listing critical and high findings in a demo repository](docs/images/scanner-dark.png)
 
-## Core Features
+**[Download PyWinGuard.exe](https://github.com/raselahmed2023/PyWinGuard/releases/latest)** · [Quick start](#quick-start) · [Contribute](#contribute)
 
-### 1. Developer Supply-Chain Security Scanner
-- **Local Folder & Git Scan (Offline, Read-Only):**
-  - Detects **PolinRider** indicators: obfuscated `postcss.config.*` / build scripts, malicious `.vscode/tasks.json` (`runOn: folderOpen`) triggers, and fake `.woff`/`.woff2`/`.orc` font implants.
-  - Detects **GhostAction** indicators: suspicious workflows (`security-audit.yml`, `github_actions_security.yml`), `Cache Cleanup` + `runs-on: self-hosted` backdoors, `fetch-depth: 0` + `git log -p --all` secret scraping, and unauthorized Windows self-hosted runners.
-  - Detects **wfx** (`wfx-loot`) footprints: `wfx-docs` branches, sandwich commits (`ci: refresh build cache`, `ci: restore`, `ci: cleanup`), hidden `.ci-*.sh` scripts, and suspicious `package.json` install hooks.
-  - Inspects Windows Startup folders, `Run` keys, Scheduled Tasks, running processes, and services.
-- **Remote GitHub Audit (Optional Read-Only PAT or Public Username):**
-  - Uses strictly `GET` requests against GitHub REST API v3; tokens remain in memory only and are never written to disk.
-  - Links directly to matching commits, branches, pull requests, and workflows in your browser.
-- **Two-Step Safe Quarantine:**
-  - Flagged local files are never hard-deleted on scan. You can move them to `%LOCALAPPDATA%\PyWinGuard\quarantine\` (`.qbin` payload + SHA-256 manifest) with 1-click **Restore**, **Delete**, or **Empty Vault**.
-
-### 2. Windows PC Optimizer & Reversible Debloater
-- **Overview Dashboard:** Real-time CPU%, Free RAM, Disk Free, quick-action cards, and top memory processes with a strict protected-process denylist (`System`, `csrss.exe`, `lsass.exe`, `memcompression`, `msmpeng.exe`, `svchost.exe`, `explorer.exe`, etc.).
-- **Safe Direct Cleanup:** Preview and clean `%TEMP%` (files from the last 24 hours are kept), optional browser caches (Chrome, Edge, Firefox — unchecked by default), and developer caches (`npm`, `pnpm`, `yarn`, `pip`).
-- **Memory Working-Set Trim:** Calls Windows `EmptyWorkingSet` / `SetProcessWorkingSetSize` via `ctypes` to release idle RAM safely.
-- **Startup Manager:** Enable/disable `HKCU`/`HKLM` `Run` keys and Startup folder items through `StartupApproved`, the same switch Task Manager uses.
-- **Reversible Telemetry & UWP Bloatware Presets:**
-  - `Minimal`: Safe privacy/ad-ID reductions (`HKCU` only, no elevation; keeps Store, Xbox, and all apps intact).
-  - `Standard`: Disables common telemetry, lock-screen/Start ads, Bing Start suggestions, Copilot, and Recall snapshots, and removes low-risk consumer UWP bloatware while protecting core apps (Store, Terminal, Defender, Calculator, Notepad, Photos).
-  - `Custom`: Individual checkboxes per tweak and app.
+> [!IMPORTANT]
+> Still on v1.0.0? Please upgrade. In that version, scanning a folder that contained a malicious Git repository could run a program chosen by that repository. This is fixed in v1.0.1.
 
 ---
 
-## Safety Guarantees
+## What it detects
 
-1. **Read-Only Scans by Default:** Scanning never modifies repositories, git history, registry keys, or remote GitHub resources.
-2. **Automatic Lightweight Registry Backups (`< 100 KB`):** Every telemetry apply operation saves original values (`existed`, `type`, `value`) to `%LOCALAPPDATA%\PyWinGuard\backups\reg_backup_<timestamp>.json` for 1-click **Revert Backup**.
-3. **Opt-In System Restore Point:** `"Create System Restore Point"` is **unchecked by default** and runs only when explicitly selected.
-4. **Least-Privilege Execution:** Launches as a standard user; prompts for UAC elevation only when applying `HKLM` or policy tweaks, creating a Restore Point, or removing provisioned UWP packages.
-5. **Zero Telemetry:** PyWinGuard collects zero analytics or usage data.
-
----
-
-## Data-Driven Rules & Presets
-
-All detection signatures and Windows tweaks live in external JSON files validated by JSON Schemas:
-
-| Directory | Purpose | Schema |
+| Campaign | How the attack works | What PyWinGuard looks for |
 | --- | --- | --- |
-| [`rules/`](rules) | Threat signatures (`polinrider.json`, `ghostaction.json`, `wfx.json`) | [`schemas/threat_rule.schema.json`](schemas/threat_rule.schema.json) |
-| [`presets/`](presets) | Telemetry registry tweaks (`telemetry.json`) & UWP apps (`bloatware.json`) | [`schemas/preset.schema.json`](schemas/preset.schema.json) |
+| **wfx** (`wfx-loot`) | Stolen GitHub accounts push a secret stealer into CI | `wfx-docs` branches, commits such as `ci: refresh build cache`, hidden `.ci-*.sh` scripts, suspicious `package.json` install hooks |
+| **PolinRider** | Hidden code runs when a project is opened or built | Obfuscated `postcss`, `tailwind` and `next` configs, `.vscode/tasks.json` tasks that run on folder open, fake `.woff` / `.woff2` fonts |
+| **GhostAction** | A fake "security" workflow sends your secrets away ([3,325 stolen in 2025](https://blog.gitguardian.com/ghostaction-campaign-3-325-secrets-stolen/)) | Suspicious workflow files, dumped CI secrets, git-history scraping, unexpected self-hosted runners |
 
-Community contributors can add new IOCs or reversible tweaks via Pull Requests without touching Python code. See [CONTRIBUTING.md](CONTRIBUTING.md).
+It can scan:
+
+- **Local folders and git history**, offline.
+- **Windows persistence:** Startup folders, `Run` keys, scheduled tasks, running processes and services.
+- **GitHub repositories**, using a public username or a read-only token. Only `GET` requests are sent, and the token stays in memory.
+
+You can move a flagged file to a **quarantine** and restore it with one click. Nothing is moved or deleted unless you ask.
+
+**Know the limits.** PyWinGuard matches known signs of specific campaigns. It is not an antivirus, and a clean result does not prove that a repository is safe.
 
 ---
 
-## Quick Start
+## It also looks after your PC
 
-### Option A — Standalone Windows `.exe` (Recommended for Users)
-1. Download `PyWinGuard.exe` and `SHA256SUMS.txt` from the [GitHub Releases](https://github.com/raselahmed2023/PyWinGuard/releases) page.
-2. Verify the SHA-256 checksum in PowerShell (see [SECURITY.md](SECURITY.md)).
-3. Run `PyWinGuard.exe` directly — no Python installation required.
+| Overview | Debloat |
+| --- | --- |
+| ![Overview tab with free memory, quick actions and top processes](docs/images/overview-light.png) | ![Debloat tab with a list of privacy tweaks](docs/images/debloat-dark.png) |
 
-### Option B — Run From Source (Developers)
-Requires **Python 3.11+** on Windows 10/11 (with **Tcl/Tk** included):
+- **Cleanup:** preview, then clear temp files and the `npm`, `pnpm`, `yarn`, `pip`, Chrome, Edge and Firefox caches. Temp files from the last 24 hours are kept, and browser caches are off by default.
+- **Startup manager:** turn startup items on or off with the same switch Task Manager uses.
+- **Memory:** see the top processes and release idle memory. Critical Windows processes are protected.
+- **Privacy and debloat presets:** *Minimal* only reduces ads and tracking for your user account. *Standard* also turns off common telemetry, Copilot and Recall snapshots, and can remove preinstalled apps. *Custom* lets you pick each item.
+
+*Screenshots use a demo repository and sample system data.*
+
+---
+
+## Safety
+
+1. **Scans are read-only.** They never change your files, git history, registry or GitHub repositories.
+2. **Registry tweaks can be undone.** Original values are saved to `%LOCALAPPDATA%\PyWinGuard\backups\` first, and **Revert Backup** puts them back.
+3. **Some actions are permanent.** Cleaned files are deleted, and removed apps have to be reinstalled from the Microsoft Store. The app asks before both.
+4. **No administrator rights by default.** Windows asks for them only when a specific change needs them.
+5. **Protected items stay protected.** Core apps (Store, Terminal, Defender, Calculator, Notepad, Photos) and critical processes are on a fixed blocklist.
+6. **No telemetry.** PyWinGuard collects no usage data.
+
+See [SECURITY.md](SECURITY.md) for how hostile repositories are handled and how to report a vulnerability privately.
+
+---
+
+## Quick start
+
+### Download the app
+
+1. Get `PyWinGuard.exe` and `SHA256SUMS.txt` from the [latest release](https://github.com/raselahmed2023/PyWinGuard/releases/latest). Python is not required.
+2. [Verify the checksum](SECURITY.md#verifying-official-release-binaries).
+3. Run `PyWinGuard.exe`, open **Scanner**, choose a folder and select **Scan Folder**.
+
+The executable is not code-signed yet, so Windows SmartScreen may warn you the first time. It is built from the tagged source by [GitHub Actions](.github/workflows/build.yml).
+
+### Run from source
+
+Requires Python 3.11+ (with Tcl/Tk) on Windows 10 or 11:
 
 ```powershell
 git clone https://github.com/raselahmed2023/PyWinGuard.git
 cd PyWinGuard
 python -m venv .venv
-.\.venv\Scripts\python.exe -m pip install --upgrade pip
 .\.venv\Scripts\python.exe -m pip install -e ".[dev]"
-
-# Launch the desktop UI
 .\.venv\Scripts\pywinguard.exe
-# or: .\.venv\Scripts\python.exe -m pywinguard
 ```
 
-### Run Tests & Lint Checks Locally
+---
+
+## Contribute
+
+**You can add a detection without writing any Python.** Attack signatures live in [`rules/`](rules) and Windows tweaks in [`presets/`](presets). Both are JSON files, checked against a [schema](schemas) by the test suite.
+
+These are real gaps in the current version:
+
+| Task | Where | Skill |
+| --- | --- | --- |
+| Detect the `ci-check-1234` style branches used by wfx | `rules/wfx.json` | JSON, regex |
+| Detect wfx's `build-audit-xxxxxx.yml` workflow and `docs/wfx-audit.md` file | `rules/wfx.json` | JSON, regex |
+| Detect GhostAction's `Add Github Actions Security workflow` commit message | `rules/ghostaction.json` | JSON |
+| Extend the PolinRider config rule to `eslint.config.*`, `vite.config.*` and `tailwind.config.mjs` / `.ts` | `rules/polinrider.json` | JSON |
+| Clean Cargo, NuGet or Gradle caches | `src/pywinguard/optimizer/cleaner.py` | Python |
+| Clean Brave or Opera caches | `src/pywinguard/optimizer/cleaner.py` | Python |
+| Scan from the command line, for use in CI | `src/pywinguard/main.py` | Python |
+| Try the debloat presets in a Windows 10 or 11 virtual machine and report what happens | [Open an issue](https://github.com/raselahmed2023/PyWinGuard/issues/new) | Testing |
+
+To claim one, [open an issue](https://github.com/raselahmed2023/PyWinGuard/issues/new) saying which task you are taking. [CONTRIBUTING.md](CONTRIBUTING.md) covers the rule format and how to avoid false alarms. False alarms and missed attacks are both worth reporting.
+
+Run the checks before you open a pull request:
+
 ```powershell
 .\.venv\Scripts\ruff.exe check .
 .\.venv\Scripts\ruff.exe format --check .
 .\.venv\Scripts\pytest.exe
 ```
 
-### Build Standalone `.exe` Locally
+To build the executable yourself:
+
 ```powershell
-.\.venv\Scripts\python.exe -m pip install -e ".[dev,build]"
+.\.venv\Scripts\python.exe -m pip install -e ".[build]"
 .\.venv\Scripts\pyinstaller.exe --clean --noconfirm pywinguard.spec
 ```
+
+If PyWinGuard is useful to you, a star helps other developers find it.
 
 ---
 
 ## License
 
-Released under the [MIT License](LICENSE).
+[MIT](LICENSE)
