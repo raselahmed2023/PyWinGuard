@@ -4,12 +4,19 @@ from __future__ import annotations
 
 import contextlib
 import os
+import sys
 import threading
-from collections.abc import Mapping, Sequence
+import time
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from pywinguard.core.config import get_app_data_dir
+from pywinguard.core.system import is_link_like
 from pywinguard.scanner.local_scanner import ProgressCallback, ScanProgress
+
+# Installers and other running programs keep files in Temp that are not always locked.
+TEMP_MIN_AGE_SECONDS = 24 * 60 * 60
 
 _BROWSER_CACHE_SUBDIRS: tuple[str, ...] = ("Cache", "Code Cache", "GPUCache")
 
@@ -23,6 +30,7 @@ class CleanupTargetInfo:
     category: str
     paths: tuple[Path, ...]
     default_enabled: bool
+    min_age_seconds: float = 0.0
 
 
 @dataclass(slots=True)
@@ -33,6 +41,7 @@ class CleanupPreview:
     files_by_target: dict[str, int] = field(default_factory=dict)
     total_bytes: int = 0
     total_files: int = 0
+    skipped_recent: int = 0
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
 
@@ -44,9 +53,20 @@ class CleanupResult:
     freed_bytes: int = 0
     deleted_files: int = 0
     skipped_locked: int = 0
+    skipped_recent: int = 0
     bytes_by_target: dict[str, int] = field(default_factory=dict)
     cancelled: bool = False
     errors: list[str] = field(default_factory=list)
+
+
+def _is_newer_than(info: os.stat_result, cutoff: float) -> bool:
+    """Return True if a file or folder was created or modified after ``cutoff``.
+
+    Unpacked files often keep an old modification date, so the creation date counts too.
+    ``st_ctime`` is the creation time on Windows before ``st_birthtime`` was introduced.
+    """
+    created = getattr(info, "st_birthtime", info.st_ctime)
+    return max(info.st_mtime, created) > cutoff
 
 
 def _is_cancelled(cancel_event: threading.Event | None) -> bool:
@@ -85,13 +105,13 @@ def _chromium_cache_paths(user_data_dir: Path) -> list[Path]:
         return []
 
     for profile in profiles:
-        if profile.is_symlink() or not profile.is_dir():
+        if is_link_like(profile) or not profile.is_dir():
             continue
         if profile.name != "Default" and not profile.name.startswith("Profile "):
             continue
         for cache_name in _BROWSER_CACHE_SUBDIRS:
             cache_dir = profile / cache_name
-            if cache_dir.is_dir() and not cache_dir.is_symlink():
+            if cache_dir.is_dir() and not is_link_like(cache_dir):
                 found.append(cache_dir)
     return found
 
@@ -106,12 +126,41 @@ def _firefox_cache_paths(profiles_dir: Path) -> list[Path]:
         return []
 
     for profile in profiles:
-        if profile.is_symlink() or not profile.is_dir():
+        if is_link_like(profile) or not profile.is_dir():
             continue
         cache_dir = profile / "cache2"
-        if cache_dir.is_dir() and not cache_dir.is_symlink():
+        if cache_dir.is_dir() and not is_link_like(cache_dir):
             found.append(cache_dir)
     return found
+
+
+def _path_key(path: Path | str) -> str:
+    return os.path.normcase(os.path.abspath(path))
+
+
+def _protected_paths() -> frozenset[str]:
+    """Return folders PyWinGuard itself needs, which can live inside a cleanup target.
+
+    The standalone executable unpacks its rules, presets, and UI assets under ``%TEMP%``.
+    """
+    protected = [get_app_data_dir()]
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass:
+        protected.append(Path(meipass))
+    return frozenset(_path_key(path.resolve()) for path in protected)
+
+
+def _walk_cleanable(root: Path) -> Iterator[tuple[Path, list[str], list[str]]]:
+    """Walk ``root`` top-down without entering links, junctions, or PyWinGuard's own folders."""
+    protected = _protected_paths()
+    for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+        current = Path(dirpath)
+        dirnames[:] = [
+            name
+            for name in dirnames
+            if not is_link_like(current / name) and _path_key(current / name) not in protected
+        ]
+        yield current, dirnames, filenames
 
 
 class CleanupManager:
@@ -122,7 +171,9 @@ class CleanupManager:
         *,
         env: Mapping[str, str] | None = None,
         target_paths_override: Mapping[str, Sequence[Path | str]] | None = None,
+        temp_min_age_seconds: float = TEMP_MIN_AGE_SECONDS,
     ) -> None:
+        self._temp_min_age_seconds = temp_min_age_seconds
         self._env = dict(os.environ if env is None else env)
         self._overrides = (
             {
@@ -208,9 +259,24 @@ class CleanupManager:
                     category=category,
                     paths=resolved,
                     default_enabled=default_enabled,
+                    min_age_seconds=self._temp_min_age_seconds if category == "system" else 0.0,
                 )
             )
         return targets
+
+    def _is_unsafe_root(self, root: Path) -> bool:
+        """Return True if cleaning ``root`` would reach personal or system folders.
+
+        A misconfigured ``TEMP`` (for example ``C:\\``) must never empty a whole drive.
+        """
+        anchors = [str(Path.home())]
+        for name in ("USERPROFILE", "APPDATA", "LOCALAPPDATA", "PROGRAMDATA", "PROGRAMFILES"):
+            anchors.append(self._env.get(name, "").strip())
+        windir = self._env.get("WINDIR", "").strip() or r"C:\Windows"
+        anchors.extend((windir, os.path.join(windir, "System32")))
+        return root.parent == root or any(
+            Path(anchor).resolve().is_relative_to(root) for anchor in anchors if anchor
+        )
 
     def available_targets(self) -> list[CleanupTargetInfo]:
         """Return all supported cleanup targets and their resolved local paths."""
@@ -254,31 +320,36 @@ class CleanupManager:
             )
             target_bytes = 0
             target_files = 0
+            cutoff = time.time() - target.min_age_seconds if target.min_age_seconds else None
 
             for root in target.paths:
                 if _is_cancelled(cancel_event):
                     preview.cancelled = True
                     break
-                if not root.is_dir() or root.is_symlink():
+                if not root.is_dir():
+                    continue
+                if self._is_unsafe_root(root):
+                    preview.errors.append(f"Refused to touch {root}: it is not a cache folder.")
                     continue
 
-                for dirpath, dirnames, filenames in os.walk(root, topdown=True, followlinks=False):
+                for current_dir, _, filenames in _walk_cleanable(root):
                     if _is_cancelled(cancel_event):
                         preview.cancelled = True
                         break
-                    current_dir = Path(dirpath)
-                    dirnames[:] = [
-                        name for name in dirnames if not (current_dir / name).is_symlink()
-                    ]
                     for filename in filenames:
                         file_path = current_dir / filename
                         if file_path.is_symlink():
                             continue
                         try:
-                            target_bytes += file_path.stat().st_size
-                            target_files += 1
+                            info = file_path.stat()
                         except OSError as exc:
                             preview.errors.append(f"Unable to stat {file_path}: {exc}")
+                            continue
+                        if cutoff is not None and _is_newer_than(info, cutoff):
+                            preview.skipped_recent += 1
+                            continue
+                        target_bytes += info.st_size
+                        target_files += 1
 
             preview.bytes_by_target[target.target_id] = target_bytes
             preview.files_by_target[target.target_id] = target_files
@@ -319,16 +390,21 @@ class CleanupManager:
                 total_targets,
             )
             freed_for_target = 0
+            cutoff = time.time() - target.min_age_seconds if target.min_age_seconds else None
 
             for root in target.paths:
                 if _is_cancelled(cancel_event):
                     result.cancelled = True
                     break
-                if not root.is_dir() or root.is_symlink():
+                if not root.is_dir():
+                    continue
+                if self._is_unsafe_root(root):
+                    result.errors.append(f"Refused to touch {root}: it is not a cache folder.")
                     continue
 
                 freed_for_target += self._clean_directory(
                     root,
+                    cutoff=cutoff,
                     result=result,
                     cancel_event=cancel_event,
                 )
@@ -349,24 +425,24 @@ class CleanupManager:
         self,
         root: Path,
         *,
+        cutoff: float | None,
         result: CleanupResult,
         cancel_event: threading.Event | None,
     ) -> int:
+        """Delete files under ``root``, keeping anything newer than ``cutoff``."""
         freed = 0
-        resolved_root = root.resolve()
+        subdirectories: list[Path] = []
 
-        # Walk bottom-up so empty inner subdirectories can be removed after files,
-        # while always preserving the top-level temp/cache directory itself.
-        for dirpath, dirnames, filenames in os.walk(
-            resolved_root, topdown=False, followlinks=False
-        ):
+        for current_dir, dirnames, filenames in _walk_cleanable(root):
             if _is_cancelled(cancel_event):
                 result.cancelled = True
                 break
-
-            current_dir = Path(dirpath)
-            if current_dir.is_symlink():
-                continue
+            for name in dirnames:
+                directory = current_dir / name
+                # Check now: deleting the contents below updates the folder's own date.
+                with contextlib.suppress(OSError):
+                    if cutoff is None or not _is_newer_than(directory.stat(), cutoff):
+                        subdirectories.append(directory)
 
             for filename in filenames:
                 if _is_cancelled(cancel_event):
@@ -376,9 +452,12 @@ class CleanupManager:
                 if file_path.is_symlink():
                     continue
                 try:
-                    file_size = file_path.stat().st_size
+                    info = file_path.stat()
+                    if cutoff is not None and _is_newer_than(info, cutoff):
+                        result.skipped_recent += 1
+                        continue
                     file_path.unlink()
-                    freed += file_size
+                    freed += info.st_size
                     result.deleted_files += 1
                 except PermissionError:
                     result.skipped_locked += 1
@@ -388,12 +467,10 @@ class CleanupManager:
                     result.skipped_locked += 1
                     result.errors.append(f"Skipped {file_path}: {exc}")
 
-            if current_dir != resolved_root and not _is_cancelled(cancel_event):
-                for dirname in dirnames:
-                    sub = current_dir / dirname
-                    if sub.is_symlink():
-                        continue
-                    with contextlib.suppress(OSError):
-                        sub.rmdir()
+        # Remove emptied folders, deepest first. The cache folder itself always stays.
+        if not _is_cancelled(cancel_event):
+            for directory in reversed(subdirectories):
+                with contextlib.suppress(OSError):
+                    directory.rmdir()
 
         return freed

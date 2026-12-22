@@ -11,7 +11,12 @@ from typing import Any
 
 _STARTUP_APPROVED_ENABLED = b"\x02" + b"\x00" * 11
 _STARTUP_APPROVED_DISABLED = b"\x03" + b"\x00" * 11
+# Older PyWinGuard versions disabled folder items by renaming them. Windows still tries to open
+# such files at sign-in, so the suffix is only recognised in order to undo it.
 _DISABLED_SUFFIX = ".disabled"
+_STARTUP_FOLDER_APPROVED = (
+    r"Software\Microsoft\Windows\CurrentVersion\Explorer\StartupApproved\StartupFolder"
+)
 
 _REGISTRY_LOCATIONS: tuple[tuple[str, str, str, bool], ...] = (
     (
@@ -154,8 +159,8 @@ class StartupManager:
 
         return results
 
-    def _startup_folders(self) -> list[tuple[str, Path, bool]]:
-        folders: list[tuple[str, Path, bool]] = []
+    def _startup_folders(self) -> list[tuple[str, Path, str]]:
+        folders: list[tuple[str, Path, str]] = []
         appdata = self._env.get("APPDATA", "").strip()
         programdata = self._env.get("PROGRAMDATA", "").strip()
         if appdata:
@@ -163,7 +168,7 @@ class StartupManager:
                 (
                     "user",
                     Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Startup",
-                    False,
+                    "HKCU",
                 )
             )
         if programdata:
@@ -176,14 +181,14 @@ class StartupManager:
                     / "Start Menu"
                     / "Programs"
                     / "Startup",
-                    True,
+                    "HKLM",
                 )
             )
         return folders
 
     def _list_startup_folder_entries(self) -> list[StartupEntry]:
         results: list[StartupEntry] = []
-        for scope, folder, requires_admin in self._startup_folders():
+        for scope, folder, hive in self._startup_folders():
             if not folder.is_dir():
                 continue
             try:
@@ -192,10 +197,22 @@ class StartupManager:
                 continue
 
             for item in children:
-                if not item.is_file() or item.name.lower() == "desktop.ini":
+                try:
+                    if not item.is_file() or item.name.lower() == "desktop.ini":
+                        continue
+                except OSError:
                     continue
-                is_disabled = item.name.endswith(_DISABLED_SUFFIX)
-                display_name = item.name[: -len(_DISABLED_SUFFIX)] if is_disabled else item.name
+                is_renamed = item.name.endswith(_DISABLED_SUFFIX)
+                display_name = item.name.removesuffix(_DISABLED_SUFFIX)
+                enabled = not is_renamed and (
+                    self._winreg is None
+                    or _is_approved_enabled(
+                        self._winreg,
+                        self._hive_handles()[hive],
+                        _STARTUP_FOLDER_APPROVED,
+                        display_name,
+                    )
+                )
                 results.append(
                     StartupEntry(
                         entry_id=f"folder:{scope}:{display_name}",
@@ -203,8 +220,10 @@ class StartupManager:
                         command=str(item),
                         source="startup_folder",
                         location=str(folder),
-                        enabled=not is_disabled,
-                        requires_admin=requires_admin,
+                        enabled=enabled,
+                        requires_admin=hive == "HKLM",
+                        hive=hive,
+                        approved_path=_STARTUP_FOLDER_APPROVED,
                         file_path=item,
                     )
                 )
@@ -213,7 +232,7 @@ class StartupManager:
     def set_enabled(self, entry: StartupEntry, enabled: bool) -> StartupToggleResult:
         """Enable or disable ``entry`` reversibly."""
         if entry.source == "registry":
-            return self._set_registry_enabled(entry, enabled)
+            return self._set_approved_state(entry, enabled)
         if entry.source == "startup_folder":
             return self._set_folder_enabled(entry, enabled)
         return StartupToggleResult(
@@ -227,7 +246,7 @@ class StartupManager:
         """Invert the enabled state of ``entry``."""
         return self.set_enabled(entry, not entry.enabled)
 
-    def _set_registry_enabled(self, entry: StartupEntry, enabled: bool) -> StartupToggleResult:
+    def _set_approved_state(self, entry: StartupEntry, enabled: bool) -> StartupToggleResult:
         if self._winreg is None or not entry.hive or not entry.approved_path:
             return StartupToggleResult(
                 success=False,
@@ -259,7 +278,7 @@ class StartupManager:
                 enabled=entry.enabled,
                 message=(
                     f"Permission denied modifying {entry.hive} startup entry '{entry.name}'. "
-                    "Administrator elevation is required for system-wide (HKLM) entries."
+                    "Administrator elevation is required for system-wide entries."
                 ),
             )
         except OSError as exc:
@@ -279,61 +298,25 @@ class StartupManager:
         )
 
     def _set_folder_enabled(self, entry: StartupEntry, enabled: bool) -> StartupToggleResult:
-        if entry.file_path is None:
-            return StartupToggleResult(
-                success=False,
-                entry_id=entry.entry_id,
-                enabled=entry.enabled,
-                message="Startup folder entry has no associated file path.",
-            )
-
+        """Toggle a Startup folder item the way Task Manager does, leaving the file in place."""
         current = entry.file_path
-        folder = current.parent
-        active_path = folder / entry.name
-        disabled_path = folder / f"{entry.name}{_DISABLED_SUFFIX}"
-        target_path = active_path if enabled else disabled_path
-
-        if current == target_path and current.exists():
-            return StartupToggleResult(
-                success=True,
-                entry_id=entry.entry_id,
-                enabled=enabled,
-                message=f"Startup item '{entry.name}' is already in the requested state.",
-            )
-
-        source_path = disabled_path if enabled and disabled_path.exists() else current
-        if not source_path.exists():
+        if current is None or not current.exists():
             return StartupToggleResult(
                 success=False,
                 entry_id=entry.entry_id,
                 enabled=entry.enabled,
-                message=f"Startup file not found: {source_path}",
+                message=f"Startup file not found: {current or entry.name}",
             )
 
-        try:
-            source_path.rename(target_path)
-        except PermissionError:
-            return StartupToggleResult(
-                success=False,
-                entry_id=entry.entry_id,
-                enabled=entry.enabled,
-                message=(
-                    f"Permission denied modifying startup item '{entry.name}'. "
-                    "Administrator elevation may be required for common Startup folder items."
-                ),
-            )
-        except OSError as exc:
-            return StartupToggleResult(
-                success=False,
-                entry_id=entry.entry_id,
-                enabled=entry.enabled,
-                message=f"Unable to update startup item '{entry.name}': {exc}",
-            )
+        if enabled and current.name.endswith(_DISABLED_SUFFIX):
+            try:
+                current.rename(current.with_name(entry.name))
+            except OSError as exc:
+                return StartupToggleResult(
+                    success=False,
+                    entry_id=entry.entry_id,
+                    enabled=entry.enabled,
+                    message=f"Unable to update startup item '{entry.name}': {exc}",
+                )
 
-        state_word = "Enabled" if enabled else "Disabled"
-        return StartupToggleResult(
-            success=True,
-            entry_id=entry.entry_id,
-            enabled=enabled,
-            message=f"{state_word} startup item '{entry.name}'.",
-        )
+        return self._set_approved_state(entry, enabled)

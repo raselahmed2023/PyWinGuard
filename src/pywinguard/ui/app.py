@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import sys
 from collections.abc import Callable
 from dataclasses import dataclass
 from tkinter import messagebox
@@ -16,6 +17,7 @@ from pywinguard.core.quarantine import QuarantineManager
 from pywinguard.core.task_runner import (
     BackgroundTaskRunner,
     TaskCompletedEvent,
+    TaskEvent,
     TaskFailedEvent,
     TaskHandle,
     TaskProgressEvent,
@@ -56,6 +58,9 @@ from pywinguard.ui.theme import (
 )
 
 DEFAULT_SAFETY_NOTE = "Read-only by default · You confirm before any change."
+
+# These rewrite the same registry values and packages, so only one may run at a time.
+_SYSTEM_CHANGE_TASKS: frozenset[str] = frozenset({"Apply Tweaks", "Revert Backup", "Remove Apps"})
 
 __all__ = [
     "DEFAULT_SAFETY_NOTE",
@@ -448,7 +453,19 @@ class PyWinGuardApp(ctk.CTk):
         on_error: Callable[[Exception], None] | None = None,
         **kwargs: Any,
     ) -> TaskHandle | None:
-        """Submit ``fn`` to the shared BackgroundTaskRunner without blocking the UI."""
+        """Submit ``fn`` to the shared BackgroundTaskRunner without blocking the UI.
+
+        Returns None when the same task, or a conflicting system change, is still running.
+        """
+        running = {meta[0] for meta in self._active_tasks.values()}
+        if label in _SYSTEM_CHANGE_TASKS:
+            conflicts = running & _SYSTEM_CHANGE_TASKS
+        else:
+            conflicts = running & {label}
+        if conflicts:
+            self.set_status(f"Please wait, {conflicts.pop()} is still running...")
+            return None
+
         try:
             handle = self.services.task_runner.submit(fn, *args, **kwargs)
         except RuntimeError as exc:
@@ -474,42 +491,50 @@ class PyWinGuardApp(ctk.CTk):
             self.cancel_button.configure(state="disabled")
 
     def _poll_task_events(self) -> None:
-        if self._closing:
+        for event in self.services.task_runner.poll_events():
+            if self._closing:
+                return
+            try:
+                self._handle_task_event(event)
+            except Exception:
+                # A faulty callback must not stop polling, or every later task would hang.
+                self.report_callback_exception(*sys.exc_info())
+
+        if not self._closing:
+            self._poll_after_id = self.after(100, self._poll_task_events)
+
+    def _handle_task_event(self, event: TaskEvent) -> None:
+        if isinstance(event, TaskProgressEvent):
+            if event.task_id not in self._active_tasks:
+                return
+            self.set_status(event.message)
+            if event.total > 0 and self.progress_bar is not None:
+                if self._indeterminate_running:
+                    self.progress_bar.stop()
+                    self._indeterminate_running = False
+                self.progress_bar.configure(mode="determinate")
+                self.progress_bar.set(min(max(event.current / event.total, 0.0), 1.0))
             return
 
-        for event in self.services.task_runner.poll_events():
-            if isinstance(event, TaskProgressEvent):
-                self.set_status(event.message)
-                if event.total > 0 and self.progress_bar is not None:
-                    if self._indeterminate_running:
-                        self.progress_bar.stop()
-                        self._indeterminate_running = False
-                    self.progress_bar.configure(mode="determinate")
-                    fraction = min(max(event.current / event.total, 0.0), 1.0)
-                    self.progress_bar.set(fraction)
-            elif isinstance(event, TaskCompletedEvent):
-                task_meta = self._active_tasks.pop(event.task_id, None)
-                label = task_meta[0] if task_meta else "Task"
-                if not self._active_tasks:
-                    msg = (
-                        f"{label} cancelled · {DEFAULT_SAFETY_NOTE}"
-                        if event.cancelled
-                        else DEFAULT_SAFETY_NOTE
-                    )
-                    self._hide_progress_controls(msg)
-                if task_meta and task_meta[1] is not None:
-                    task_meta[1](event.result, event.cancelled)
-            elif isinstance(event, TaskFailedEvent):
-                task_meta = self._active_tasks.pop(event.task_id, None)
-                label = task_meta[0] if task_meta else "Task"
-                if not self._active_tasks:
-                    self._hide_progress_controls(f"{label} failed: {event.error}")
-                if task_meta and task_meta[2] is not None:
-                    task_meta[2](event.error)
-                else:
-                    messagebox.showerror(f"{label} Error", str(event.error))
-
-        self._poll_after_id = self.after(100, self._poll_task_events)
+        label, on_complete, on_error = self._active_tasks.pop(event.task_id, ("Task", None, None))
+        if isinstance(event, TaskCompletedEvent):
+            if not self._active_tasks:
+                self._hide_progress_controls(
+                    f"{label} cancelled · {DEFAULT_SAFETY_NOTE}"
+                    if event.cancelled
+                    else DEFAULT_SAFETY_NOTE
+                )
+            # A task cancelled before it started has no result to show.
+            never_started = event.cancelled and event.result is None
+            if on_complete is not None and not never_started:
+                on_complete(event.result, event.cancelled)
+        elif isinstance(event, TaskFailedEvent):
+            if not self._active_tasks:
+                self._hide_progress_controls(f"{label} failed: {event.error}")
+            if on_error is not None:
+                on_error(event.error)
+            else:
+                messagebox.showerror(f"{label} Error", str(event.error))
 
     def on_closing(self) -> None:
         """Stop polling callbacks, shut down background workers, and destroy window."""

@@ -63,6 +63,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _report_fatal_error(message: str) -> None:
+    """Show a startup failure, including in the windowed executable, which has no console."""
+    if sys.stderr is not None:
+        print(message, file=sys.stderr)
+        return
+    windll = getattr(ctypes, "windll", None)
+    if windll is not None:
+        error_icon = 0x10
+        windll.user32.MessageBoxW(None, message, "PyWinGuard", error_icon)
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     """Launch the PyWinGuard CustomTkinter desktop application."""
     args = build_arg_parser().parse_args(list(argv) if argv is not None else None)
@@ -70,16 +81,21 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"PyWinGuard {__version__}")
         return 0
 
+    from pywinguard.debloat.apps import BloatwareLoadError
+    from pywinguard.debloat.telemetry import TelemetryLoadError
+    from pywinguard.scanner.rule_engine import RuleLoadError
     from pywinguard.ui.app import PyWinGuardApp
 
     try:
         app = PyWinGuardApp()
     except tk.TclError as exc:
-        print(
+        _report_fatal_error(
             "Unable to initialize the PyWinGuard GUI (Tcl/Tk display or runtime unavailable): "
-            f"{exc}",
-            file=sys.stderr,
+            f"{exc}"
         )
+        return 1
+    except (RuleLoadError, TelemetryLoadError, BloatwareLoadError) as exc:
+        _report_fatal_error(f"PyWinGuard's rule or preset files are missing or damaged: {exc}")
         return 1
 
     app.mainloop()

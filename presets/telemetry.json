@@ -170,7 +170,7 @@
       "preset": "standard",
       "risk": "low",
       "description": "Keeps Start menu search local by disabling cloud-powered Bing search box suggestions.",
-      "requires_admin": false,
+      "requires_admin": true,
       "registry": {
         "hive": "HKCU",
         "path": "Software\\Policies\\Microsoft\\Windows\\Explorer",
@@ -186,7 +186,7 @@
       "preset": "standard",
       "risk": "medium",
       "description": "Turns off Windows Copilot integration via user policy.",
-      "requires_admin": false,
+      "requires_admin": true,
       "registry": {
         "hive": "HKCU",
         "path": "Software\\Policies\\Microsoft\\Windows\\WindowsCopilot",
@@ -202,7 +202,7 @@
       "preset": "standard",
       "risk": "low",
       "description": "Disables AI snapshot capture and data analysis for Windows Recall.",
-      "requires_admin": false,
+      "requires_admin": true,
       "registry": {
         "hive": "HKCU",
         "path": "Software\\Policies\\Microsoft\\Windows\\WindowsAI",

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pywinguard.core.config import get_app_paths
+from pywinguard.core.system import is_link_like
 
 MANIFEST_FILENAME = "manifest.json"
 _QUARANTINE_EXT = ".qbin"
@@ -123,7 +125,7 @@ class QuarantineManager:
             return []
         try:
             raw = json.loads(self.manifest_path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise QuarantineError(f"Failed to read quarantine manifest: {exc}") from exc
 
         if not isinstance(raw, list):
@@ -174,6 +176,9 @@ class QuarantineManager:
     ) -> QuarantineEntry:
         """Move ``file_path`` into quarantine and record its metadata in ``manifest.json``."""
         raw_path = Path(file_path)
+        if is_link_like(raw_path):
+            # Resolving the link would move its target, which may be an unrelated user file.
+            raise QuarantineSecurityError(f"Refusing to quarantine through a link: {raw_path}")
         if not raw_path.exists():
             raise FileNotFoundError(f"Target file does not exist: {raw_path}")
         if raw_path.is_dir():
@@ -186,6 +191,8 @@ class QuarantineManager:
             )
 
         with self._lock:
+            # Read the manifest first: if it is unreadable the file must stay where it is.
+            entries = self._load_manifest_unlocked()
             self.quarantine_dir.mkdir(parents=True, exist_ok=True)
             try:
                 sha256 = _compute_sha256(src)
@@ -219,7 +226,6 @@ class QuarantineManager:
                 campaign=campaign,
                 quarantined_at=timestamp.isoformat(),
             )
-            entries = self._load_manifest_unlocked()
             entries.append(entry)
             try:
                 self._save_manifest_unlocked(entries)
@@ -258,22 +264,30 @@ class QuarantineManager:
                     f"Restore destination already exists: {dest}. Pass overwrite=True to replace."
                 )
 
-            actual_sha256 = _compute_sha256(stored_path)
-            if actual_sha256 != entry.sha256:
-                raise QuarantineSecurityError(
-                    f"SHA-256 mismatch for quarantined item {quarantine_id}; refusing restore."
-                )
-
+            # Stage a verified copy next to the destination so that a failure at any point
+            # keeps both the quarantined payload and any existing destination file.
+            staged = dest.parent / f".{dest.name}.{uuid.uuid4().hex[:8]}.restore"
             try:
                 dest.parent.mkdir(parents=True, exist_ok=True)
-                if dest.exists() and overwrite:
-                    dest.unlink()
-                shutil.move(str(stored_path), str(dest))
+                shutil.copy2(stored_path, staged)
+                if _compute_sha256(staged) != entry.sha256:
+                    raise QuarantineSecurityError(
+                        f"SHA-256 mismatch for quarantined item {quarantine_id}; refusing restore."
+                    )
+                if overwrite:
+                    os.replace(staged, dest)
+                else:
+                    os.rename(staged, dest)
             except OSError as exc:
                 raise QuarantineError(f"Failed to restore file to {dest}: {exc}") from exc
+            finally:
+                with contextlib.suppress(OSError):
+                    staged.unlink(missing_ok=True)
 
             remaining = [item for item in entries if item.quarantine_id != quarantine_id]
             self._save_manifest_unlocked(remaining)
+            with contextlib.suppress(OSError):
+                stored_path.unlink(missing_ok=True)
             return dest
 
     def delete_permanently(self, quarantine_id: str) -> bool:

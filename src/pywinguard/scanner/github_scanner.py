@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import base64
 import threading
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from typing import Any
@@ -11,10 +12,14 @@ from urllib.parse import quote
 
 import requests
 
+from pywinguard import __version__
 from pywinguard.scanner.local_scanner import ProgressCallback, ScanProgress
-from pywinguard.scanner.rule_engine import Finding, RuleEngine
+from pywinguard.scanner.rule_engine import Finding, RuleEngine, decode_text
 
 GITHUB_API_BASE = "https://api.github.com"
+_PAGE_SIZE = 100
+_MAX_BRANCH_PAGES = 20
+_MAX_FAILED_REPOS_IN_A_ROW = 3
 
 
 class GitHubAPIError(Exception):
@@ -41,6 +46,7 @@ class GitHubScanResult:
     scanned_repos: int = 0
     username: str = ""
     cancelled: bool = False
+    truncated: bool = False
     errors: list[str] = field(default_factory=list)
 
 
@@ -125,10 +131,14 @@ class GitHubScanner:
         headers = {
             "Accept": "application/vnd.github+json",
             "X-GitHub-Api-Version": "2022-11-28",
-            "User-Agent": "PyWinGuard-Scanner/0.1.0",
+            "User-Agent": f"PyWinGuard-Scanner/{__version__}",
         }
         cleaned = (token or "").strip()
         if cleaned:
+            # requests quotes an invalid header value in its error text, which would show the
+            # token on screen, so reject such values before they get that far.
+            if not (cleaned.isascii() and cleaned.isprintable()) or " " in cleaned:
+                raise GitHubAuthError("The GitHub token contains invalid characters.")
             headers["Authorization"] = f"Bearer {cleaned}"
         return headers
 
@@ -189,7 +199,7 @@ class GitHubScanner:
         headers: dict[str, str],
         max_repos: int,
         cancel_event: threading.Event | None,
-    ) -> tuple[str, list[dict[str, Any]]]:
+    ) -> tuple[str, list[dict[str, Any]], bool]:
         cleaned_token = (token or "").strip()
         if cleaned_token:
             _, user_data = self._get_json("/user", headers=headers)
@@ -210,8 +220,9 @@ class GitHubScanner:
             )
 
         repos: list[dict[str, Any]] = []
+        truncated = False
         page = 1
-        while len(repos) < max_repos:
+        while not truncated:
             if _is_cancelled(cancel_event):
                 break
             params = {**base_params, "page": page}
@@ -219,15 +230,16 @@ class GitHubScanner:
             if not isinstance(page_items, list) or not page_items:
                 break
             for item in page_items:
+                if len(repos) >= max_repos:
+                    truncated = True
+                    break
                 if isinstance(item, dict):
                     repos.append(item)
-                    if len(repos) >= max_repos:
-                        break
             if len(page_items) < 100:
                 break
             page += 1
 
-        return resolved_user, repos
+        return resolved_user, repos, truncated
 
     def scan_owned_repositories(
         self,
@@ -242,7 +254,7 @@ class GitHubScanner:
     ) -> GitHubScanResult:
         """Scan repositories owned by the authenticated user (or public user) read-only."""
         headers = self._build_headers(token)
-        resolved_user, repos = self._list_owned_repos(
+        resolved_user, repos, truncated = self._list_owned_repos(
             token=token,
             username=username,
             headers=headers,
@@ -250,12 +262,13 @@ class GitHubScanner:
             cancel_event=cancel_event,
         )
 
-        result = GitHubScanResult(username=resolved_user)
+        result = GitHubScanResult(username=resolved_user, truncated=truncated)
         if _is_cancelled(cancel_event):
             result.cancelled = True
             return result
 
         total_repos = len(repos)
+        failed_in_a_row = 0
         for idx, repo in enumerate(repos, start=1):
             if _is_cancelled(cancel_event):
                 result.cancelled = True
@@ -281,20 +294,32 @@ class GitHubScanner:
                 result.cancelled = True
                 break
 
-            repo_findings, repo_errors = self._scan_single_repository(
-                full_name=full_name,
-                repo_html_url=repo_html_url,
-                default_branch=default_branch,
-                headers=headers,
-                max_commits=max_commits_per_repo,
-                max_pulls=max_pulls_per_repo,
-                cancel_event=cancel_event,
-            )
-            result.findings.extend(repo_findings)
-            result.errors.extend(repo_errors)
+            # Findings go straight into the result so an interrupted scan keeps what it found.
+            try:
+                reachable = self._scan_single_repository(
+                    full_name=full_name,
+                    repo_html_url=repo_html_url,
+                    default_branch=default_branch,
+                    headers=headers,
+                    max_commits=max_commits_per_repo,
+                    max_pulls=max_pulls_per_repo,
+                    cancel_event=cancel_event,
+                    findings=result.findings,
+                    errors=result.errors,
+                )
+            except GitHubRateLimitError as exc:
+                result.errors.append(f"Stopped at {full_name}, later repositories skipped: {exc}")
+                break
             if _is_cancelled(cancel_event):
                 result.cancelled = True
                 break
+            if not reachable:
+                failed_in_a_row += 1
+                if failed_in_a_row >= _MAX_FAILED_REPOS_IN_A_ROW:
+                    result.errors.append("Stopped: several repositories in a row were unreachable.")
+                    break
+                continue
+            failed_in_a_row = 0
             result.scanned_repos += 1
 
         result.findings = _dedupe_remote_findings(result.findings)
@@ -317,61 +342,82 @@ class GitHubScanner:
         max_commits: int,
         max_pulls: int,
         cancel_event: threading.Event | None,
-    ) -> tuple[list[Finding], list[str]]:
-        findings: list[Finding] = []
-        errors: list[str] = []
-
-        if _is_cancelled(cancel_event):
-            return findings, errors
-
-        self._scan_repo_workflows(
-            full_name=full_name,
-            repo_html_url=repo_html_url,
-            default_branch=default_branch,
-            headers=headers,
-            findings=findings,
+        findings: list[Finding],
+        errors: list[str],
+    ) -> bool:
+        """Run every check on one repository, returning False if none of them succeeded."""
+        common: dict[str, Any] = {
+            "full_name": full_name,
+            "repo_html_url": repo_html_url,
+            "headers": headers,
+            "findings": findings,
+        }
+        checks: tuple[tuple[str, Callable[[], None]], ...] = (
+            (
+                "workflows",
+                lambda: self._scan_repo_workflows(
+                    **common, default_branch=default_branch, errors=errors
+                ),
+            ),
+            ("branches", lambda: self._scan_repo_branches(**common, errors=errors)),
+            ("pull requests", lambda: self._scan_repo_pulls(**common, max_pulls=max_pulls)),
+            ("commits", lambda: self._scan_repo_commits(**common, max_commits=max_commits)),
+            (
+                "files",
+                lambda: self._scan_repo_root_files(
+                    **common, default_branch=default_branch, errors=errors
+                ),
+            ),
         )
-        if _is_cancelled(cancel_event):
-            return findings, errors
+        any_succeeded = False
+        for label, check in checks:
+            if _is_cancelled(cancel_event):
+                break
+            try:
+                check()
+            except GitHubRateLimitError:
+                raise
+            except GitHubAPIError as exc:
+                # One unreadable resource must not discard the rest of the scan.
+                errors.append(f"{full_name}: {label} not fully checked ({exc})")
+            else:
+                any_succeeded = True
+        return any_succeeded
 
-        self._scan_repo_branches(
-            full_name=full_name,
-            repo_html_url=repo_html_url,
+    def _fetch_file(
+        self,
+        full_name: str,
+        item_path: str,
+        *,
+        headers: dict[str, str],
+        errors: list[str],
+    ) -> bytes:
+        """Download one file, recording a warning when GitHub withholds its content."""
+        status, payload = self._get_json(
+            f"/repos/{full_name}/contents/{quote(item_path, safe='/')}",
             headers=headers,
-            findings=findings,
+            allow_statuses=frozenset({404}),
         )
-        if _is_cancelled(cancel_event):
-            return findings, errors
+        if status == 404 or not isinstance(payload, dict):
+            return b""
+        if str(payload.get("encoding", "base64")).lower() == "none":
+            errors.append(f"{full_name}:{item_path} is too large to check through the GitHub API.")
+            return b""
+        return _decode_github_content(payload)
 
-        self._scan_repo_pulls(
-            full_name=full_name,
-            repo_html_url=repo_html_url,
-            headers=headers,
-            max_pulls=max_pulls,
-            findings=findings,
-            errors=errors,
-        )
-        if _is_cancelled(cancel_event):
-            return findings, errors
-
-        self._scan_repo_commits(
-            full_name=full_name,
-            repo_html_url=repo_html_url,
-            headers=headers,
-            max_commits=max_commits,
-            findings=findings,
-        )
-        if _is_cancelled(cancel_event):
-            return findings, errors
-
-        self._scan_repo_root_files(
-            full_name=full_name,
-            repo_html_url=repo_html_url,
-            default_branch=default_branch,
-            headers=headers,
-            findings=findings,
-        )
-        return findings, errors
+    def _iter_branches(self, full_name: str, headers: dict[str, str]) -> Iterator[Any]:
+        for page in range(1, _MAX_BRANCH_PAGES + 1):
+            status, branches = self._get_json(
+                f"/repos/{full_name}/branches",
+                headers=headers,
+                params={"per_page": _PAGE_SIZE, "page": page},
+                allow_statuses=frozenset({404}),
+            )
+            if status == 404 or not isinstance(branches, list):
+                return
+            yield from branches
+            if len(branches) < _PAGE_SIZE:
+                return
 
     def _scan_repo_workflows(
         self,
@@ -381,6 +427,7 @@ class GitHubScanner:
         default_branch: str,
         headers: dict[str, str],
         findings: list[Finding],
+        errors: list[str],
     ) -> None:
         status, items = self._get_json(
             f"/repos/{full_name}/contents/.github/workflows",
@@ -401,7 +448,7 @@ class GitHubScanner:
             item_path = str(item.get("path") or f".github/workflows/{name}")
             item_url = str(
                 item.get("html_url")
-                or f"{repo_html_url}/blob/{quote(default_branch, safe='')}/{item_path}"
+                or f"{repo_html_url}/blob/{quote(default_branch, safe='/')}/{item_path}"
             )
             location = f"{full_name}:{item_path}"
 
@@ -415,20 +462,12 @@ class GitHubScanner:
                 )
             )
 
-            file_status, file_payload = self._get_json(
-                f"/repos/{full_name}/contents/{quote(item_path, safe='/')}",
-                headers=headers,
-                allow_statuses=frozenset({404}),
-            )
-            if file_status == 404 or not isinstance(file_payload, dict):
-                continue
-
-            content_bytes = _decode_github_content(file_payload)
+            content_bytes = self._fetch_file(full_name, item_path, headers=headers, errors=errors)
             if content_bytes:
                 findings.extend(
                     self.rule_engine.evaluate_text(
                         "workflow_content",
-                        content_bytes.decode("utf-8", errors="ignore"),
+                        decode_text(content_bytes),
                         location=location,
                         rel_path=item_path,
                         url=item_url,
@@ -442,23 +481,15 @@ class GitHubScanner:
         repo_html_url: str,
         headers: dict[str, str],
         findings: list[Finding],
+        errors: list[str],
     ) -> None:
-        status, branches = self._get_json(
-            f"/repos/{full_name}/branches",
-            headers=headers,
-            params={"per_page": 100},
-            allow_statuses=frozenset({404}),
-        )
-        if status == 404 or not isinstance(branches, list):
-            return
-
-        for branch in branches:
+        for branch in self._iter_branches(full_name, headers):
             if not isinstance(branch, dict):
                 continue
             name = str(branch.get("name", ""))
             if not name:
                 continue
-            branch_url = f"{repo_html_url}/tree/{quote(name, safe='')}"
+            branch_url = f"{repo_html_url}/tree/{quote(name, safe='/')}"
             findings.extend(
                 self.rule_engine.evaluate_text(
                     "git_branch_or_pr",
@@ -476,21 +507,13 @@ class GitHubScanner:
         headers: dict[str, str],
         max_pulls: int,
         findings: list[Finding],
-        errors: list[str],
     ) -> None:
-        try:
-            status, pulls = self._get_json(
-                f"/repos/{full_name}/pulls",
-                headers=headers,
-                params={"state": "all", "per_page": min(max_pulls, 100)},
-                allow_statuses=frozenset({404}),
-            )
-        except GitHubAuthError as exc:
-            # Fine-grained PATs might lack Pull requests: Read on specific repos;
-            # keep scanning other artifacts while recording the warning.
-            errors.append(f"{full_name}: unable to read pull requests ({exc})")
-            return
-
+        status, pulls = self._get_json(
+            f"/repos/{full_name}/pulls",
+            headers=headers,
+            params={"state": "all", "per_page": min(max_pulls, 100)},
+            allow_statuses=frozenset({404}),
+        )
         if status == 404 or not isinstance(pulls, list):
             return
 
@@ -558,6 +581,7 @@ class GitHubScanner:
         default_branch: str,
         headers: dict[str, str],
         findings: list[Finding],
+        errors: list[str],
     ) -> None:
         status, root_items = self._get_json(
             f"/repos/{full_name}/contents",
@@ -589,6 +613,7 @@ class GitHubScanner:
                 item_path=item_path,
                 headers=headers,
                 findings=findings,
+                errors=errors,
             )
 
         if has_vscode_dir:
@@ -611,6 +636,7 @@ class GitHubScanner:
                             item_path=item_path,
                             headers=headers,
                             findings=findings,
+                            errors=errors,
                         )
 
     def _evaluate_remote_file_item(
@@ -623,10 +649,11 @@ class GitHubScanner:
         item_path: str,
         headers: dict[str, str],
         findings: list[Finding],
+        errors: list[str],
     ) -> None:
         item_url = str(
             item.get("html_url")
-            or f"{repo_html_url}/blob/{quote(default_branch, safe='')}/{item_path}"
+            or f"{repo_html_url}/blob/{quote(default_branch, safe='/')}/{item_path}"
         )
         location = f"{full_name}:{item_path}"
 
@@ -649,15 +676,7 @@ class GitHubScanner:
         if not targeted_rules:
             return
 
-        file_status, file_payload = self._get_json(
-            f"/repos/{full_name}/contents/{quote(item_path, safe='/')}",
-            headers=headers,
-            allow_statuses=frozenset({404}),
-        )
-        if file_status == 404 or not isinstance(file_payload, dict):
-            return
-
-        content_bytes = _decode_github_content(file_payload)
+        content_bytes = self._fetch_file(full_name, item_path, headers=headers, errors=errors)
         if content_bytes:
             findings.extend(
                 self.rule_engine.evaluate_bytes(

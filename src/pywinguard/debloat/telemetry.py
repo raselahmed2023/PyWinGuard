@@ -45,6 +45,7 @@ class DebloatApplyResult:
     """Outcome summary after applying telemetry tweaks."""
 
     applied_ids: list[str] = field(default_factory=list)
+    already_applied_ids: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     backup_path: Path | None = None
     restore_point: RestorePointResult | None = None
@@ -90,7 +91,18 @@ def _winreg_type_name(winreg: Any, code: int) -> str:
         winreg.REG_SZ: "REG_SZ",
         winreg.REG_EXPAND_SZ: "REG_EXPAND_SZ",
     }
-    return reverse.get(code, "REG_SZ")
+    if code not in reverse:
+        raise ValueError(f"Unsupported existing registry value type: {code}")
+    return reverse[code]
+
+
+def _permission_message(action: str, hive: str, path: str) -> str:
+    """Explain a denied registry write, naming elevation only when it would help."""
+    if hive == "HKLM" or "\\policies\\" in f"\\{path.lower()}\\":
+        hint = "Administrator elevation is required for HKLM and policy tweaks."
+    else:
+        hint = "Windows protects this value from being changed by apps."
+    return f"Permission denied {action} {hive}\\{path}. {hint}"
 
 
 class TelemetryManager:
@@ -131,7 +143,7 @@ class TelemetryManager:
 
         try:
             raw = json.loads(preset_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise TelemetryLoadError(f"Failed to parse {preset_file.name}: {exc}") from exc
 
         tweaks: list[TelemetryTweak] = []
@@ -180,54 +192,48 @@ class TelemetryManager:
         raise ValueError(f"Unknown telemetry preset tier: {preset!r}")
 
     def _read_registry_entry(self, tweak: TelemetryTweak) -> RegistryBackupEntry:
-        if self._winreg is None:
-            return RegistryBackupEntry(
-                hive=tweak.hive,
-                path=tweak.path,
-                name=tweak.value_name,
-                type=tweak.value_type,
-                value=None,
-                existed=False,
-                tweak_id=tweak.id,
-                revert_value=tweak.revert_value,
-            )
+        """Capture the current value of ``tweak``.
 
+        Raises ``OSError`` or ``ValueError`` when the value exists but cannot be captured
+        faithfully. Treating that as "absent" would make a later revert delete user data.
+        """
+        value: int | str | None = None
+        type_name = tweak.value_type
+        existed = False
         root_handle = self._hive_handle(tweak.hive)
         try:
             with self._winreg.OpenKey(root_handle, tweak.path, 0, self._winreg.KEY_READ) as key:
                 value, reg_code = self._winreg.QueryValueEx(key, tweak.value_name)
-                return RegistryBackupEntry(
-                    hive=tweak.hive,
-                    path=tweak.path,
-                    name=tweak.value_name,
-                    type=_winreg_type_name(self._winreg, reg_code),
-                    value=value,
-                    existed=True,
-                    tweak_id=tweak.id,
-                    revert_value=tweak.revert_value,
-                )
+            type_name = _winreg_type_name(self._winreg, reg_code)
+            existed = True
         except FileNotFoundError:
-            return RegistryBackupEntry(
-                hive=tweak.hive,
-                path=tweak.path,
-                name=tweak.value_name,
-                type=tweak.value_type,
-                value=None,
-                existed=False,
-                tweak_id=tweak.id,
-                revert_value=tweak.revert_value,
-            )
+            pass
+        return RegistryBackupEntry(
+            hive=tweak.hive,
+            path=tweak.path,
+            name=tweak.value_name,
+            type=type_name,
+            value=value,
+            existed=existed,
+            tweak_id=tweak.id,
+            revert_value=tweak.revert_value,
+        )
+
+    def _already_matches_backup(self, entry: RegistryBackupEntry) -> bool:
+        """Return True if the registry already holds the backed-up state."""
+        root_handle = self._hive_handle(entry.hive)
+        try:
+            with self._winreg.OpenKey(root_handle, entry.path, 0, self._winreg.KEY_READ) as key:
+                value, reg_code = self._winreg.QueryValueEx(key, entry.name)
+        except FileNotFoundError:
+            return not entry.existed
         except OSError:
-            return RegistryBackupEntry(
-                hive=tweak.hive,
-                path=tweak.path,
-                name=tweak.value_name,
-                type=tweak.value_type,
-                value=None,
-                existed=False,
-                tweak_id=tweak.id,
-                revert_value=tweak.revert_value,
-            )
+            return False
+        return (
+            entry.existed
+            and value == entry.value
+            and reg_code == _winreg_type_code(self._winreg, entry.type)
+        )
 
     def get_tweak_status(self, tweak: TelemetryTweak) -> bool | None:
         """Return True if ``apply_value`` is set, False if not, or None if unreadable."""
@@ -256,7 +262,28 @@ class TelemetryManager:
         if not tweaks:
             return result
 
-        backup_entries = [self._read_registry_entry(tweak) for tweak in tweaks]
+        if self._winreg is None:
+            for tweak in tweaks:
+                result.failed[tweak.id] = "Windows Registry API is unavailable on this platform."
+            return result
+
+        pending: list[TelemetryTweak] = []
+        backup_entries: list[RegistryBackupEntry] = []
+        for tweak in tweaks:
+            # Backing up an already applied value would make the newest backup a no-op undo.
+            if self.get_tweak_status(tweak) is True:
+                result.already_applied_ids.append(tweak.id)
+                continue
+            try:
+                backup_entries.append(self._read_registry_entry(tweak))
+            except (OSError, ValueError) as exc:
+                result.failed[tweak.id] = f"Skipped: the current value cannot be backed up ({exc})."
+                continue
+            pending.append(tweak)
+
+        if not pending:
+            return result
+
         result.backup_path = self.backup_manager.save_backup(
             backup_entries,
             preset_label=preset_label,
@@ -265,12 +292,7 @@ class TelemetryManager:
         if create_restore_point_flag:
             result.restore_point = create_restore_point(restore_point_description)
 
-        if self._winreg is None:
-            for tweak in tweaks:
-                result.failed[tweak.id] = "Windows Registry API is unavailable on this platform."
-            return result
-
-        for tweak in tweaks:
+        for tweak in pending:
             try:
                 root_handle = self._hive_handle(tweak.hive)
                 reg_type = _winreg_type_code(self._winreg, tweak.value_type)
@@ -280,11 +302,8 @@ class TelemetryManager:
                     self._winreg.SetValueEx(key, tweak.value_name, 0, reg_type, tweak.apply_value)
                 result.applied_ids.append(tweak.id)
             except PermissionError:
-                result.failed[tweak.id] = (
-                    f"Permission denied writing {tweak.hive}\\{tweak.path}. "
-                    "Administrator elevation is required for HKLM tweaks."
-                )
-            except OSError as exc:
+                result.failed[tweak.id] = _permission_message("writing", tweak.hive, tweak.path)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 result.failed[tweak.id] = str(exc)
 
         return result
@@ -303,6 +322,9 @@ class TelemetryManager:
         for entry in entries:
             key_id = entry.tweak_id or f"{entry.hive}\\{entry.path}\\{entry.name}"
             try:
+                if self._already_matches_backup(entry):
+                    result.reverted_ids.append(key_id)
+                    continue
                 root_handle = self._hive_handle(entry.hive)
                 if entry.existed and entry.value is not None:
                     reg_type = _winreg_type_code(self._winreg, entry.type)
@@ -320,11 +342,8 @@ class TelemetryManager:
                         pass
                 result.reverted_ids.append(key_id)
             except PermissionError:
-                result.failed[key_id] = (
-                    f"Permission denied reverting {entry.hive}\\{entry.path}. "
-                    "Administrator elevation is required for HKLM tweaks."
-                )
-            except OSError as exc:
+                result.failed[key_id] = _permission_message("reverting", entry.hive, entry.path)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 result.failed[key_id] = str(exc)
 
         return result
@@ -358,11 +377,8 @@ class TelemetryManager:
                         )
                 result.reverted_ids.append(tweak.id)
             except PermissionError:
-                result.failed[tweak.id] = (
-                    f"Permission denied reverting {tweak.hive}\\{tweak.path}. "
-                    "Administrator elevation is required for HKLM tweaks."
-                )
-            except OSError as exc:
+                result.failed[tweak.id] = _permission_message("reverting", tweak.hive, tweak.path)
+            except (OSError, ValueError, TypeError, OverflowError) as exc:
                 result.failed[tweak.id] = str(exc)
 
         return result

@@ -1,6 +1,6 @@
 # PyWinGuard — Technical Specification (`SPEC.md`)
 
-**Version:** 1.0.0-draft  
+**Version:** 1.0.1  
 **License:** MIT  
 **Target OS:** Windows 10 / Windows 11 (64-bit)  
 **Tech Stack:** Python 3.11+, `CustomTkinter`, `psutil`, `requests`, `ctypes`, `PyInstaller`, `pytest`
@@ -38,7 +38,7 @@ All threat signatures and debloat presets live in **external JSON files** (`rule
 
 ### 2.2 PC Optimizer & Memory Cleanup
 - **One-Click Safe Cleanup (Direct Delete, Zero Backup Overhead):**
-  - Clears Windows Temp (`%TEMP%`, `C:\Windows\Temp`), browser caches (optional checkboxes), and developer caches (`npm`, `pnpm`, `yarn`, `pip`).
+  - Clears Windows Temp (`%TEMP%`, `C:\Windows\Temp`; files from the last 24 hours are kept), browser caches (optional checkboxes), and developer caches (`npm`, `pnpm`, `yarn`, `pip`).
 - **Safe Memory Cleanup:**
   - Uses Windows API (`EmptyWorkingSet` / `SetProcessWorkingSetSize` via `ctypes`) to safely release unused working-set RAM without crashing active applications.
 - **Live System Monitor:**
@@ -81,6 +81,7 @@ PyWinGuard/
 │       │   ├── config.py          # App paths, settings, rule loader
 │       │   ├── quarantine.py      # Quarantine, restore, and permanent delete manager
 │       │   ├── backup.py          # Lightweight JSON registry backup & optional Restore Point
+│       │   ├── system.py          # Hardened external tool launcher & link detection
 │       │   └── task_runner.py     # Background worker queue & cancellation
 │       ├── scanner/
 │       │   ├── local_scanner.py   # Repo files, local git log, PC persistence/runners
@@ -88,7 +89,8 @@ PyWinGuard/
 │       │   └── rule_engine.py     # Loads & evaluates rules/*.json
 │       ├── optimizer/
 │       │   ├── cleaner.py         # Safe temp & dev cache cleaner
-│       │   ├── memory.py          # RAM working-set trim & psutil monitor
+│       │   ├── memory.py          # RAM working-set trim & system monitor
+│       │   ├── process_table.py   # Fast single-call Windows process list
 │       │   └── startup.py         # Windows Startup manager
 │       ├── debloat/
 │       │   ├── telemetry.py       # Registry tweak applier & reverter

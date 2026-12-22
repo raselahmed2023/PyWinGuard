@@ -188,7 +188,8 @@ def test_cleanup_manager_preview_direct_delete_and_locked_skip(
         target_paths_override={
             "windows_temp": [temp_dir],
             "npm_cache": [npm_dir],
-        }
+        },
+        temp_min_age_seconds=0,
     )
 
     preview = cleaner.preview_cleanup(["windows_temp", "npm_cache"])
@@ -247,6 +248,7 @@ def test_memory_snapshot_and_protected_process_denylist(
             }
         ),
     ]
+    monkeypatch.setattr("pywinguard.optimizer.memory.read_process_table", lambda: None)
     monkeypatch.setattr(psutil, "cpu_percent", lambda interval=None: 23.4)
     monkeypatch.setattr(
         psutil,
@@ -397,11 +399,18 @@ def test_startup_manager_lists_and_toggles_registry_and_folder(tmp_path: Path) -
     folder_entry = next(e for e in entries if e.name == "helper.lnk")
     folder_disable = manager.set_enabled(folder_entry, False)
     assert folder_disable.success is True
-    assert (startup_dir / "helper.lnk.disabled").exists()
-    assert not shortcut.exists()
+    # The file stays in place: Windows would try to open a renamed item at sign-in.
+    assert shortcut.exists()
 
     folder_entry_disabled = next(e for e in manager.list_entries() if e.name == "helper.lnk")
     assert folder_entry_disabled.enabled is False
     folder_enable = manager.set_enabled(folder_entry_disabled, True)
     assert folder_enable.success is True
+    assert next(e for e in manager.list_entries() if e.name == "helper.lnk").enabled is True
+
+    # Items renamed by older versions are recognised and can be re-enabled.
+    shortcut.rename(startup_dir / "helper.lnk.disabled")
+    legacy = next(e for e in manager.list_entries() if e.name == "helper.lnk")
+    assert legacy.enabled is False
+    assert manager.set_enabled(legacy, True).success is True
     assert shortcut.exists()

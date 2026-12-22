@@ -15,7 +15,8 @@ from pathlib import Path
 import psutil
 
 from pywinguard.core.config import DEFAULT_MAX_FONT_BYTES, DEFAULT_MAX_TEXT_BYTES
-from pywinguard.scanner.rule_engine import Finding, RuleEngine
+from pywinguard.core.system import find_git, is_link_like, run_tool, system_tool
+from pywinguard.scanner.rule_engine import Finding, RuleEngine, decode_text
 
 SKIP_DIR_NAMES: frozenset[str] = frozenset(
     {
@@ -46,7 +47,24 @@ _RUN_KEY_LOCATIONS: tuple[tuple[str, str], ...] = (
     ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\Run"),
     ("HKLM", r"SOFTWARE\Microsoft\Windows\CurrentVersion\RunOnce"),
     ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Run"),
+    ("HKLM", r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\RunOnce"),
 )
+
+# A scanned repository controls its own .git/config, and git runs programs named there: for
+# example, log.showSignature makes "git log" launch gpg.program. Override those settings.
+_GIT_SAFE_OPTIONS: tuple[str, ...] = (
+    "--no-pager",
+    "-c",
+    "log.showSignature=false",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    f"core.hooksPath={os.devnull}",
+)
+
+# Column positions in "schtasks /query /fo CSV /v". Header names are translated by Windows.
+_TASK_NAME_COLUMN = 1
+_TASK_COMMAND_COLUMN = 8
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,6 +104,44 @@ def _emit_progress(
 
 def _is_cancelled(cancel_event: threading.Event | None) -> bool:
     return cancel_event is not None and cancel_event.is_set()
+
+
+def _git_environment() -> dict[str, str]:
+    """Return an environment that stops git from prompting, locking, or using the network."""
+    env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
+    env.update(
+        {
+            "GIT_ALLOW_PROTOCOL": "none",  # A partial clone must not fetch missing objects.
+            "GIT_NO_LAZY_FETCH": "1",
+            "GIT_OPTIONAL_LOCKS": "0",
+            "GIT_TERMINAL_PROMPT": "0",
+        }
+    )
+    return env
+
+
+def _read_capped(file_path: Path, size: int, limit: int) -> bytes:
+    """Read a whole file, or its first and last parts when it is larger than ``limit``."""
+    if size <= limit:
+        return file_path.read_bytes()
+    half = limit // 2
+    with file_path.open("rb") as handle:
+        head = handle.read(half)
+        handle.seek(size - half)
+        return head + handle.read(half)
+
+
+def _link_stays_inside(link: Path, root: Path) -> bool:
+    """Check a symlink's target textually, without opening it.
+
+    Opening a link that points at a network share would send the user's credentials there.
+    """
+    try:
+        target = os.path.normpath(os.path.join(link.parent, os.readlink(link)))
+    except OSError:
+        return False
+    target = target.removeprefix("\\\\?\\")
+    return Path(target).is_relative_to(root) and not is_link_like(target)
 
 
 def _is_workflow_file(rel_posix: str) -> bool:
@@ -218,7 +274,11 @@ class LocalScanner:
             if ".git" in dirnames or (current_dir / ".git").is_file():
                 git_repos.append(current_dir)
 
-            dirnames[:] = sorted(name for name in dirnames if name not in SKIP_DIR_NAMES)
+            dirnames[:] = sorted(
+                name
+                for name in dirnames
+                if name not in SKIP_DIR_NAMES and not is_link_like(current_dir / name)
+            )
 
             for filename in sorted(filenames):
                 if _is_cancelled(cancel_event):
@@ -269,7 +329,9 @@ class LocalScanner:
         result: LocalScanResult,
     ) -> None:
         rel_posix = file_path.relative_to(root).as_posix()
-        resolved_str = str(file_path.resolve())
+        # Links are reported in place: moving one to quarantine would move its target instead.
+        is_link = is_link_like(file_path)
+        resolved_str = str(file_path)
 
         # Path-only and local-artifact rules never require opening the file.
         result.findings.extend(
@@ -279,7 +341,7 @@ class LocalScanner:
                 location=resolved_str,
                 rel_path=rel_posix,
                 local_path=resolved_str,
-                quarantinable=True,
+                quarantinable=not is_link,
             )
         )
         result.findings.extend(
@@ -289,7 +351,7 @@ class LocalScanner:
                 location=resolved_str,
                 rel_path=rel_posix,
                 local_path=resolved_str,
-                quarantinable=True,
+                quarantinable=not is_link,
             )
         )
 
@@ -302,6 +364,9 @@ class LocalScanner:
 
         if not is_workflow and not matching_content_rules:
             return
+        if is_link and not _link_stays_inside(file_path, root):
+            result.errors.append(f"Not followed, link leads outside the folder: {resolved_str}")
+            return
 
         try:
             size = file_path.stat().st_size
@@ -313,10 +378,12 @@ class LocalScanner:
         has_explicit_glob = any(bool(rule.file_globs) for rule in matching_content_rules)
         size_limit = self.max_font_bytes if has_binary_rule else self.max_text_bytes
         if size > size_limit:
-            return
+            result.errors.append(
+                f"Only the start and end of this large file were checked: {resolved_str}"
+            )
 
         try:
-            raw_bytes = file_path.read_bytes()
+            raw_bytes = _read_capped(file_path, size, size_limit)
         except OSError as exc:
             result.errors.append(f"Unable to read {resolved_str}: {exc}")
             return
@@ -329,10 +396,10 @@ class LocalScanner:
                     location=resolved_str,
                     rel_path=file_path.name,
                     local_path=resolved_str,
-                    quarantinable=True,
+                    quarantinable=not is_link,
                 )
             )
-            workflow_text = raw_bytes.decode("utf-8", errors="ignore")
+            workflow_text = decode_text(raw_bytes)
             result.findings.extend(
                 self.rule_engine.evaluate_text(
                     "workflow_content",
@@ -340,7 +407,7 @@ class LocalScanner:
                     location=resolved_str,
                     rel_path=rel_posix,
                     local_path=resolved_str,
-                    quarantinable=True,
+                    quarantinable=not is_link,
                 )
             )
 
@@ -355,33 +422,29 @@ class LocalScanner:
                     location=resolved_str,
                     rel_path=rel_posix,
                     local_path=resolved_str,
-                    quarantinable=True,
+                    quarantinable=not is_link,
                 )
             )
 
     def _scan_git_repo(self, repo_dir: Path, result: LocalScanResult) -> None:
+        git = find_git()
+        if git is None:
+            message = "git executable not found; skipped local git history scan."
+            if message not in result.errors:
+                result.errors.append(message)
+            return
+
+        base_cmd = [git, *_GIT_SAFE_OPTIONS, "-C", str(repo_dir)]
+        env = _git_environment()
         log_cmd = [
-            "git",
-            "-C",
-            str(repo_dir),
+            *base_cmd,
             "log",
+            "--no-show-signature",
             f"-n{self.max_git_commits}",
             "--format=%H%x09%s",
         ]
         try:
-            proc = subprocess.run(
-                log_cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                shell=False,
-                check=False,
-            )
-        except FileNotFoundError:
-            result.errors.append("git executable not found; skipped local git history scan.")
-            return
+            proc = run_tool(log_cmd, timeout=30, env=env)
         except (subprocess.TimeoutExpired, OSError) as exc:
             result.errors.append(f"git log failed in {repo_dir}: {exc}")
             return
@@ -403,18 +466,9 @@ class LocalScanner:
             stderr_msg = proc.stderr.strip() or f"exit code {proc.returncode}"
             result.errors.append(f"git log error in {repo_dir}: {stderr_msg}")
 
-        branch_cmd = ["git", "-C", str(repo_dir), "branch", "-a", "--format=%(refname:short)"]
+        branch_cmd = [*base_cmd, "branch", "-a", "--format=%(refname:short)"]
         try:
-            branch_proc = subprocess.run(
-                branch_cmd,
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                shell=False,
-                check=False,
-            )
+            branch_proc = run_tool(branch_cmd, timeout=30, env=env)
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
             result.errors.append(f"git branch check failed in {repo_dir}: {exc}")
             return
@@ -431,6 +485,9 @@ class LocalScanner:
                         location=f"{repo_dir} (branch {cleaned})",
                     )
                 )
+        else:
+            detail = branch_proc.stderr.strip() or f"exit code {branch_proc.returncode}"
+            result.errors.append(f"git branch error in {repo_dir}: {detail}")
 
     def scan_persistence(
         self,
@@ -569,9 +626,13 @@ class LocalScanner:
                 continue
 
             for entry in entries:
-                if not entry.is_file():
+                try:
+                    if not entry.is_file():
+                        continue
+                    resolved = str(entry.resolve())
+                except OSError as exc:
+                    errors.append(f"Unable to inspect startup item {entry}: {exc}")
                     continue
-                resolved = str(entry.resolve())
                 self._evaluate_persistence_text(
                     findings,
                     resolved,
@@ -591,7 +652,7 @@ class LocalScanner:
                 if entry.suffix.lower() in _STARTUP_SCRIPT_SUFFIXES:
                     try:
                         if entry.stat().st_size <= self.max_text_bytes:
-                            text = entry.read_text(encoding="utf-8", errors="ignore")
+                            text = decode_text(entry.read_bytes())
                             self._evaluate_persistence_text(
                                 findings,
                                 text,
@@ -611,29 +672,28 @@ class LocalScanner:
             return
 
         try:
-            proc = subprocess.run(
-                ["schtasks", "/query", "/fo", "CSV", "/v"],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
-                timeout=15,
-                shell=False,
-                check=False,
+            proc = run_tool(
+                [system_tool("schtasks.exe"), "/query", "/fo", "CSV", "/v"],
+                timeout=60,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
             errors.append(f"Scheduled task query skipped: {exc}")
             return
 
-        if proc.returncode != 0 or not proc.stdout.strip():
-            return
+        # schtasks can fail on one damaged task and still list all the others.
+        if proc.returncode != 0:
+            detail = proc.stderr.strip() or f"exit code {proc.returncode}"
+            errors.append(f"Scheduled task list may be incomplete: {detail}")
 
-        reader = csv.DictReader(io.StringIO(proc.stdout))
-        for row in reader:
-            task_name = (row.get("TaskName") or "").strip()
-            task_cmd = (row.get("Task To Run") or "").strip()
-            if not task_name and not task_cmd:
+        header: list[str] | None = None
+        for row in csv.reader(io.StringIO(proc.stdout)):
+            if header is None:
+                header = row
                 continue
+            if row == header or len(row) <= _TASK_COMMAND_COLUMN:
+                continue
+            task_name = row[_TASK_NAME_COLUMN].strip()
+            task_cmd = row[_TASK_COMMAND_COLUMN].strip()
             combined = f"{task_name} | {task_cmd}"
             self._evaluate_persistence_text(
                 findings,
@@ -686,7 +746,7 @@ class LocalScanner:
                     combined,
                     location=f"Windows Service: {svc_name}",
                 )
-        except (OSError, Exception) as exc:
+        except Exception as exc:
             errors.append(f"Windows service scan error: {exc}")
 
     def _scan_local_stealer_artifacts(
@@ -737,15 +797,21 @@ class LocalScanner:
                 continue
 
             for child in children:
-                child_str = str(child.resolve())
+                child_str = str(child)
+                try:
+                    is_directory = child.is_dir()
+                    can_quarantine = child.is_file() and not is_link_like(child)
+                except OSError as exc:
+                    errors.append(f"Unable to inspect {child_str}: {exc}")
+                    is_directory = can_quarantine = False
                 # Append trailing slash for directory artifacts so directory regexes match cleanly.
-                eval_str = f"{child_str}{os.sep}" if child.is_dir() else child_str
+                eval_str = f"{child_str}{os.sep}" if is_directory else child_str
                 findings.extend(
                     self.rule_engine.evaluate_text(
                         "local_artifact",
                         eval_str,
                         location=child_str,
-                        local_path=child_str if child.is_file() else None,
-                        quarantinable=child.is_file(),
+                        local_path=child_str if can_quarantine else None,
+                        quarantinable=can_quarantine,
                     )
                 )

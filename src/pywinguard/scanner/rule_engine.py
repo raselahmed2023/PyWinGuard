@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import codecs
 import fnmatch
 import json
 import re
@@ -81,6 +82,13 @@ class Finding:
     url: str | None = None
     quarantinable: bool = False
     local_path: str | None = None
+
+
+def decode_text(raw: bytes) -> str:
+    """Decode file bytes for matching, honouring the UTF-16 BOM common in Windows scripts."""
+    if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return raw.decode("utf-16", errors="ignore")
+    return raw.decode("utf-8-sig", errors="ignore")
 
 
 def _normalize_posix(path_str: str) -> str:
@@ -172,12 +180,19 @@ def _parse_rule_entry(
     except re.error as exc:
         raise RuleLoadError(f"Invalid regex in rule {raw.get('id', '<unknown>')}: {exc}") from exc
 
+    target = str(raw["target"])
+    if target not in VALID_TARGETS:
+        raise RuleLoadError(f"Unsupported target in rule {raw['id']}: {target!r}")
+    hex_headers = tuple(str(item).upper() for item in raw.get("not_starts_with_hex", ()))
+    for header in hex_headers:
+        bytes.fromhex(header)
+
     return ThreatRule(
         id=str(raw["id"]),
         name=str(raw["name"]),
         campaign=campaign,
         severity=str(raw["severity"]),
-        target=str(raw["target"]),
+        target=target,
         description=str(raw["description"]),
         remediation=str(raw.get("remediation", "")),
         patterns=tuple(str(item) for item in raw.get("patterns", ())),
@@ -186,7 +201,7 @@ def _parse_rule_entry(
         regex_patterns=regex_patterns,
         compiled_regexes=compiled,
         exclude_patterns=tuple(str(item) for item in raw.get("exclude_patterns", ())),
-        not_starts_with_hex=tuple(str(item).upper() for item in raw.get("not_starts_with_hex", ())),
+        not_starts_with_hex=hex_headers,
         min_size_bytes=int(raw.get("min_size_bytes", 1)),
         file_globs=tuple(str(item) for item in raw.get("file_globs", ())),
         case_sensitive=case_sensitive,
@@ -229,7 +244,7 @@ class RuleEngine:
         if validate_schema:
             try:
                 schema = json.loads(self.schema_path.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RuleLoadError(f"Unable to load threat rule schema: {exc}") from exc
 
         loaded: list[ThreatRule] = []
@@ -238,7 +253,7 @@ class RuleEngine:
         for rule_file in sorted(self.rules_dir.glob("*.json")):
             try:
                 data = json.loads(rule_file.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as exc:
+            except (OSError, ValueError) as exc:
                 raise RuleLoadError(f"Failed to parse {rule_file.name}: {exc}") from exc
 
             if schema is not None:
@@ -249,11 +264,21 @@ class RuleEngine:
                         f"Schema validation failed for {rule_file.name}: {exc.message}"
                     ) from exc
 
+            if not isinstance(data, dict) or not isinstance(data.get("rules"), list):
+                raise RuleLoadError(f"{rule_file.name} must be an object with a 'rules' list")
+
             campaign = str(data.get("campaign", rule_file.stem))
-            for raw_rule in data.get("rules", ()):
-                rule = _parse_rule_entry(raw_rule, campaign=campaign)
+            for raw_rule in data["rules"]:
+                try:
+                    rule = _parse_rule_entry(raw_rule, campaign=campaign)
+                except (KeyError, TypeError, ValueError, AttributeError) as exc:
+                    raise RuleLoadError(f"Malformed rule in {rule_file.name}: {exc!r}") from exc
                 loaded.append(rule)
                 by_target.setdefault(rule.target, []).append(rule)
+
+        if not loaded:
+            # An empty rule set would report every scan as clean.
+            raise RuleLoadError(f"No threat rules found in {self.rules_dir}")
 
         self._rules = loaded
         self._by_target = by_target
@@ -443,7 +468,7 @@ class RuleEngine:
 
             if rule.has_text_matchers:
                 if decoded_text is None:
-                    decoded_text = content.decode("utf-8", errors="ignore")
+                    decoded_text = decode_text(content)
                 finding = self._evaluate_text_rule(
                     rule,
                     decoded_text,

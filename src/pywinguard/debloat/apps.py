@@ -2,16 +2,17 @@
 
 from __future__ import annotations
 
-import contextlib
 import json
 import re
 import subprocess
 import sys
+import threading
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pywinguard.core.config import get_app_paths
+from pywinguard.core.system import powershell_command, run_tool
 
 SAFE_PACKAGE_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$")
 
@@ -63,6 +64,8 @@ class AppRemovalResult:
     removed_ids: list[str] = field(default_factory=list)
     failed: dict[str, str] = field(default_factory=dict)
     skipped_protected: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    cancelled: bool = False
 
 
 def validate_package_name(package_name: str) -> str:
@@ -101,7 +104,7 @@ class BloatwareManager:
 
         try:
             raw = json.loads(preset_file.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise BloatwareLoadError(f"Failed to parse {preset_file.name}: {exc}") from exc
 
         apps: list[BloatwareApp] = []
@@ -162,21 +165,9 @@ class BloatwareManager:
             return [replace(app, installed=None) for app in target_apps]
 
         try:
-            proc = subprocess.run(
-                [
-                    "powershell",
-                    "-NoProfile",
-                    "-NonInteractive",
-                    "-Command",
-                    "Get-AppxPackage | Select-Object -ExpandProperty Name",
-                ],
-                capture_output=True,
-                text=True,
-                encoding="utf-8",
-                errors="replace",
+            proc = run_tool(
+                powershell_command("Get-AppxPackage | Select-Object -ExpandProperty Name"),
                 timeout=timeout,
-                shell=False,
-                check=False,
             )
         except (FileNotFoundError, subprocess.TimeoutExpired, OSError):
             return [replace(app, installed=None) for app in target_apps]
@@ -197,12 +188,17 @@ class BloatwareManager:
         apps: Sequence[BloatwareApp | str],
         *,
         remove_provisioned: bool = True,
-        timeout: float = 30.0,
+        timeout: float = 120.0,
+        cancel_event: threading.Event | None = None,
     ) -> AppRemovalResult:
         """Safely remove selected UWP apps after regex and protected-app validation."""
         result = AppRemovalResult()
 
         for entry in apps:
+            if cancel_event is not None and cancel_event.is_set():
+                result.cancelled = True
+                break
+
             app_id = entry.id if isinstance(entry, BloatwareApp) else entry
             raw_pkg = entry.package_name if isinstance(entry, BloatwareApp) else entry
             should_deprovision = (
@@ -230,16 +226,7 @@ class BloatwareManager:
 
             ps_remove = f"Get-AppxPackage -Name '{pkg}' | Remove-AppxPackage -ErrorAction Stop"
             try:
-                proc = subprocess.run(
-                    ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_remove],
-                    capture_output=True,
-                    text=True,
-                    encoding="utf-8",
-                    errors="replace",
-                    timeout=timeout,
-                    shell=False,
-                    check=False,
-                )
+                proc = run_tool(powershell_command(ps_remove), timeout=timeout)
             except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
                 result.failed[app_id] = f"PowerShell invocation failed for '{pkg}': {exc}"
                 continue
@@ -253,24 +240,19 @@ class BloatwareManager:
                 ps_deprovision = (
                     "Get-AppxProvisionedPackage -Online | "
                     f"Where-Object {{ $_.DisplayName -eq '{pkg}' }} | "
-                    "Remove-AppxProvisionedPackage -Online -ErrorAction SilentlyContinue"
+                    "Remove-AppxProvisionedPackage -Online -ErrorAction Stop"
                 )
-                with contextlib.suppress(FileNotFoundError, subprocess.TimeoutExpired, OSError):
-                    subprocess.run(
-                        [
-                            "powershell",
-                            "-NoProfile",
-                            "-NonInteractive",
-                            "-Command",
-                            ps_deprovision,
-                        ],
-                        capture_output=True,
-                        text=True,
-                        encoding="utf-8",
-                        errors="replace",
-                        timeout=timeout,
-                        shell=False,
-                        check=False,
+                problem = ""
+                try:
+                    deprovision = run_tool(powershell_command(ps_deprovision), timeout=timeout)
+                    if deprovision.returncode != 0:
+                        problem = (deprovision.stderr or deprovision.stdout).strip()
+                        problem = problem or f"exit code {deprovision.returncode}"
+                except (subprocess.TimeoutExpired, OSError) as exc:
+                    problem = str(exc)
+                if problem:
+                    result.warnings.append(
+                        f"'{pkg}' was removed for you but may return for new users: {problem}"
                     )
 
             result.removed_ids.append(app_id)

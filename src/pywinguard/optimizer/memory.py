@@ -5,10 +5,13 @@ from __future__ import annotations
 import ctypes
 import os
 import sys
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
 import psutil
+
+from pywinguard.optimizer.process_table import ProcessSample, read_process_table
 
 PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
     {
@@ -22,10 +25,13 @@ PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
         "lsaiso.exe",
         "lsass.exe",
         "memcompression",
+        "mpdefendercoreservice.exe",
         "memory compression",
         "msmpeng.exe",
+        "nissrv.exe",
         "registry",
         "secure system",
+        "securityhealthservice.exe",
         "services.exe",
         "sihost.exe",
         "smss.exe",
@@ -104,39 +110,77 @@ def is_protected_process(pid: int, name: str) -> bool:
     return normalized in PROTECTED_PROCESS_NAMES or f"{normalized}.exe" in PROTECTED_PROCESS_NAMES
 
 
+class _CpuUsageTracker:
+    """Turns cumulative CPU times into usage percentages between two samples."""
+
+    def __init__(self) -> None:
+        self._taken_at = 0.0
+        self._cpu_seconds: dict[tuple[int, int], float] = {}
+
+    def update(self, samples: list[ProcessSample]) -> dict[int, float]:
+        """Return CPU usage per PID since the previous call, as a share of all cores."""
+        now = time.monotonic()
+        capacity = (now - self._taken_at) * (psutil.cpu_count() or 1)
+        current = {(item.pid, item.create_time): item.cpu_seconds for item in samples}
+        usage = {
+            key[0]: max(seconds - self._cpu_seconds[key], 0.0) / capacity * 100.0
+            for key, seconds in current.items()
+            if key in self._cpu_seconds and capacity > 0
+        }
+        self._taken_at, self._cpu_seconds = now, current
+        return usage
+
+
+_cpu_usage = _CpuUsageTracker()
+
+
+def _process_info(pid: int, name: str, rss_bytes: int, cpu_percent: float) -> ProcessMemoryInfo:
+    return ProcessMemoryInfo(
+        pid=pid,
+        name=name or f"pid-{pid}",
+        memory_mb=round(rss_bytes / _BYTES_PER_MB, 2),
+        cpu_percent=round(cpu_percent, 1),
+        protected=is_protected_process(pid, name),
+    )
+
+
+def _list_processes() -> list[ProcessMemoryInfo]:
+    samples = read_process_table()
+    if samples is None:
+        return _list_processes_with_psutil()
+    usage = _cpu_usage.update(samples)
+    return [
+        _process_info(item.pid, item.name, item.working_set_bytes, usage.get(item.pid, 0.0))
+        for item in samples
+    ]
+
+
+def _list_processes_with_psutil() -> list[ProcessMemoryInfo]:
+    processes: list[ProcessMemoryInfo] = []
+    cpu_count = psutil.cpu_count() or 1
+    for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
+        try:
+            info = proc.info
+            mem_info = info.get("memory_info")
+            processes.append(
+                _process_info(
+                    int(info["pid"]),
+                    str(info.get("name") or ""),
+                    int(mem_info.rss) if mem_info is not None else 0,
+                    # psutil reports 100% per core; divide so values match Task Manager.
+                    float(info.get("cpu_percent") or 0.0) / cpu_count,
+                )
+            )
+        except (psutil.Error, TypeError, ValueError):
+            continue
+    return processes
+
+
 def get_system_snapshot(top_n: int = 10) -> SystemSnapshot:
     """Return current CPU usage, RAM stats, and top ``top_n`` memory consumers."""
     cpu_percent = float(psutil.cpu_percent(interval=None))
     vm = psutil.virtual_memory()
-    processes: list[ProcessMemoryInfo] = []
-
-    for proc in psutil.process_iter(["pid", "name", "memory_info", "cpu_percent"]):
-        try:
-            info = proc.info
-            pid = int(info["pid"])
-            name = str(info.get("name") or "")
-            mem_info = info.get("memory_info")
-            rss_bytes = int(mem_info.rss) if mem_info is not None else 0
-            proc_cpu = float(info.get("cpu_percent") or 0.0)
-        except (
-            psutil.NoSuchProcess,
-            psutil.AccessDenied,
-            psutil.ZombieProcess,
-            TypeError,
-            ValueError,
-        ):
-            continue
-
-        processes.append(
-            ProcessMemoryInfo(
-                pid=pid,
-                name=name or f"pid-{pid}",
-                memory_mb=round(rss_bytes / _BYTES_PER_MB, 2),
-                cpu_percent=round(proc_cpu, 1),
-                protected=is_protected_process(pid, name),
-            )
-        )
-
+    processes = _list_processes()
     processes.sort(key=lambda item: item.memory_mb, reverse=True)
     available_bytes = getattr(vm, "available", None)
     if available_bytes is None:
@@ -160,8 +204,16 @@ def get_system_snapshot(top_n: int = 10) -> SystemSnapshot:
     )
 
 
-def terminate_process(pid: int, *, timeout: float = 3.0) -> TerminateResult:
+def terminate_process(
+    pid: int,
+    *,
+    expected_name: str | None = None,
+    timeout: float = 3.0,
+) -> TerminateResult:
     """Safely terminate a non-critical process by ``pid``.
+
+    Windows reuses process IDs, so pass ``expected_name`` to refuse a PID that has since been
+    taken over by a different program.
 
     Raises :class:`ProtectedProcessError` for critical Windows system processes
     and PyWinGuard's own process ID.
@@ -185,6 +237,14 @@ def terminate_process(pid: int, *, timeout: float = 3.0) -> TerminateResult:
             pid=pid,
             name="",
             message=f"Access denied inspecting process {pid}.",
+        )
+
+    if expected_name is not None and proc_name.lower() != expected_name.lower():
+        return TerminateResult(
+            success=False,
+            pid=pid,
+            name=proc_name,
+            message=f"'{expected_name}' (PID {pid}) has already exited.",
         )
 
     if is_protected_process(pid, proc_name):
@@ -237,7 +297,7 @@ def _trim_handle(kernel32: Any, psapi: Any | None, handle: int) -> bool:
 
     set_ws = getattr(kernel32, "SetProcessWorkingSetSize", None)
     if set_ws is not None:
-        return bool(set_ws(handle, ctypes.c_size_t(-1).value, ctypes.c_size_t(-1).value))
+        return bool(set_ws(handle, ctypes.c_size_t(-1), ctypes.c_size_t(-1)))
 
     return False
 
@@ -304,7 +364,6 @@ def trim_working_sets(*, windll: Any | None = None) -> MemoryTrimResult:
         try:
             trimmed = _trim_handle(kernel32, psapi, handle)
         except OSError as exc:
-            result.skipped_processes += 1
             result.errors.append(f"Trim failed for {name} (PID {pid}): {exc}")
             trimmed = False
         finally:

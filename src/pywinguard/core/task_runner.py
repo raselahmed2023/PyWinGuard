@@ -183,7 +183,14 @@ class BackgroundTaskRunner:
                 )
                 raise
             else:
-                cancelled = bool(getattr(result, "cancelled", False) or cancel_event.is_set())
+                # Trust the task's own report. A task that cannot be interrupted ran to
+                # completion, so it must not be presented as cancelled.
+                reported = getattr(result, "cancelled", None)
+                cancelled = (
+                    bool(reported)
+                    if reported is not None
+                    else should_inject_cancel and cancel_event.is_set()
+                )
                 self._events.put(
                     TaskCompletedEvent(
                         task_id=resolved_id,
@@ -196,10 +203,20 @@ class BackgroundTaskRunner:
                 with self._lock:
                     self._active_handles.pop(resolved_id, None)
 
-        future = self._executor.submit(_runner)
-        handle = TaskHandle(task_id=resolved_id, cancel_event=cancel_event, future=future)
+        def _on_future_done(done: Future[T]) -> None:
+            # A task cancelled while still queued never runs, so report its end here.
+            if not done.cancelled():
+                return
+            with self._lock:
+                self._active_handles.pop(resolved_id, None)
+            self._events.put(TaskCompletedEvent(task_id=resolved_id, result=None, cancelled=True))
+
+        # Hold the lock so a fast task cannot finish before its handle is registered.
         with self._lock:
+            future = self._executor.submit(_runner)
+            handle = TaskHandle(task_id=resolved_id, cancel_event=cancel_event, future=future)
             self._active_handles[resolved_id] = handle
+        future.add_done_callback(_on_future_done)
         return handle
 
     def poll_events(self, max_items: int = 100) -> list[TaskEvent]:

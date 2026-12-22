@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "pywinguard"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Free, open-source, data-driven Windows 10/11 developer security scanner and PC optimizer."
 readme = "README.md"
 license = "MIT"
@@ -47,6 +47,15 @@ pywinguard = "pywinguard.main:main"
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "pywinguard.__version__" }
+
+# Rules, presets, and schemas live at the repository root; see core/config.py for the lookup.
+[tool.setuptools.data-files]
+"share/pywinguard/rules" = ["rules/*.json"]
+"share/pywinguard/presets" = ["presets/*.json"]
+"share/pywinguard/schemas" = ["schemas/*.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

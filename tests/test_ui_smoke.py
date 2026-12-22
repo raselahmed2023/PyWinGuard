@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import importlib
 import sys
+import time
 import tkinter as tk
 import tomllib
 from pathlib import Path
@@ -191,6 +192,33 @@ def test_live_app_construction_when_tk_available() -> None:
         assert app.appearance_mode == "Dark"
         app.toggle_theme()
         assert app.appearance_mode == "Light"
+
+        # The selected list must be the one on screen, not hidden behind its sibling.
+        scanner, debloat = app.scanner_tab, app.debloat_tab
+        scanner.display_findings([], errors=["one item"], source_label="Test")
+        for front, back in (
+            (scanner.findings_scroll, scanner.quarantine_scroll),
+            (debloat.tweaks_scroll, debloat.apps_scroll),
+        ):
+            # Tk lists sibling widgets from the bottom of the stack to the top.
+            order = app.tk.splitlist(app.tk.call("winfo", "children", front._parent_frame.master))
+            assert order.index(str(front._parent_frame)) > order.index(str(back._parent_frame))
+        labels = [str(child.cget("text")) for child in scanner.findings_scroll.winfo_children()]
+        assert not any("Clean" in label for label in labels)
+        assert any("one item" in label for label in labels)
+
+        # A failing callback must not stop event polling.
+        errors: list[object] = []
+        app.report_callback_exception = lambda *args: errors.append(args)
+        app.run_background_task("Broken", lambda: 1, on_complete=lambda *_: 1 / 0)
+        finished: list[object] = []
+        app.run_background_task("Fine", lambda: 2, on_complete=lambda *_: finished.append(1))
+        deadline = time.monotonic() + 30
+        while not finished and time.monotonic() < deadline:
+            app.update()
+            time.sleep(0.02)
+        assert finished
+        assert errors
 
         app._hide_progress_controls("Idle")
         app.update_idletasks()

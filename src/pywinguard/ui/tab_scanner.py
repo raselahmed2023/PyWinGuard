@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+import sys
 import webbrowser
 from collections import Counter
 from collections.abc import Sequence
@@ -26,6 +28,7 @@ from pywinguard.ui.theme import (
     COLOR_DANGER,
     COLOR_DANGER_BORDER,
     COLOR_DANGER_GHOST_HOVER,
+    COLOR_HERO_ACCENT_SOFT,
     COLOR_PILL_HOVER,
     COLOR_PILL_TRACK,
     COLOR_SUCCESS,
@@ -47,6 +50,28 @@ from pywinguard.ui.theme import (
 
 if TYPE_CHECKING:
     from pywinguard.ui.app import PyWinGuardApp
+
+
+# Each result is several widgets; thousands of them would freeze the window.
+_MAX_RENDERED_FINDINGS = 200
+_MAX_RENDERED_WARNINGS = 50
+
+
+def default_scan_folder() -> str:
+    """Suggest the current directory, unless the app was started from an unrelated place.
+
+    Double-clicking the executable or elevating through UAC leaves the current directory at
+    the Downloads folder or ``System32``, which nobody means to scan.
+    """
+    current = Path.cwd()
+    windir = os.environ.get("WINDIR", "").strip()
+    if (
+        getattr(sys, "frozen", False)
+        or current.parent == current
+        or (windir and current.is_relative_to(windir))
+    ):
+        return ""
+    return str(current)
 
 
 def is_safe_web_url(url: str) -> bool:
@@ -123,7 +148,9 @@ class ScannerTab(ctk.CTkFrame):
             text_color=COLOR_TEXT,
             placeholder_text="Select folder path...",
         )
-        self.folder_entry.insert(0, str(Path.cwd()))
+        suggested_folder = default_scan_folder()
+        if suggested_folder:
+            self.folder_entry.insert(0, suggested_folder)
         self.folder_entry.grid(row=2, column=0, padx=(PAD_CARD, 6), pady=4, sticky="ew")
 
         ctk.CTkButton(
@@ -249,8 +276,8 @@ class ScannerTab(ctk.CTkFrame):
             values=["Findings", "Quarantine"],
             corner_radius=RADIUS_CONTROL,
             fg_color=COLOR_PILL_TRACK,
-            selected_color=COLOR_ACCENT,
-            selected_hover_color=COLOR_ACCENT_HOVER,
+            selected_color=COLOR_HERO_ACCENT_SOFT,
+            selected_hover_color=COLOR_HERO_ACCENT_SOFT,
             unselected_color=COLOR_PILL_TRACK,
             unselected_hover_color=COLOR_PILL_HOVER,
             text_color=COLOR_TEXT,
@@ -319,20 +346,26 @@ class ScannerTab(ctk.CTkFrame):
         self.quarantine_scroll = ctk.CTkScrollableFrame(card, fg_color="transparent")
         self.quarantine_scroll.grid(row=1, column=0, padx=12, pady=(0, 12), sticky="nsew")
         self.quarantine_scroll.grid_columnconfigure(0, weight=1)
-        self.findings_scroll.tkraise()
+        self.findings_scroll.lift()
 
     def _switch_results_view(self, view: str) -> None:
         if view == "Quarantine":
-            self.quarantine_scroll.tkraise()
+            self.quarantine_scroll.lift()
             self.q_actions.grid()
             self.refresh_quarantine()
         else:
-            self.findings_scroll.tkraise()
+            self.findings_scroll.lift()
             self.q_actions.grid_remove()
+
+    def selected_folder(self) -> Path | None:
+        """Return the folder chosen for scanning, or None if it is empty or missing."""
+        text = self.folder_entry.get().strip()
+        folder = Path(text)
+        return folder if text and folder.is_dir() else None
 
     def _browse_folder(self) -> None:
         selected = filedialog.askdirectory(
-            initialdir=self.folder_entry.get().strip() or str(Path.cwd()),
+            initialdir=self.folder_entry.get().strip() or str(Path.home()),
             title="Select Folder or Repository to Scan",
         )
         if selected:
@@ -340,18 +373,20 @@ class ScannerTab(ctk.CTkFrame):
             self.folder_entry.insert(0, selected)
 
     def _start_local_scan(self) -> None:
-        folder = self.folder_entry.get().strip()
-        if not folder or not Path(folder).is_dir():
+        folder = self.selected_folder()
+        if folder is None:
             messagebox.showwarning("Invalid Folder", "Please select an existing folder to scan.")
             return
 
         include_persistence = bool(self.persistence_var.get())
 
         def _done(result: LocalScanResult, cancelled: bool) -> None:
-            label = f"Local ({result.scanned_files} files, {result.scanned_repos} repos)" + (
-                " · Cancelled" if cancelled else ""
+            self.display_findings(
+                result.findings,
+                source_label=f"Local ({result.scanned_files} files, {result.scanned_repos} repos)",
+                errors=result.errors,
+                cancelled=cancelled,
             )
-            self.display_findings(result.findings, source_label=label, errors=result.errors)
 
         self.app.run_background_task(
             "Local Scan",
@@ -373,10 +408,15 @@ class ScannerTab(ctk.CTkFrame):
             return
 
         def _done(result: GitHubScanResult, cancelled: bool) -> None:
-            label = f"GitHub ({result.username or 'user'}, {result.scanned_repos} repos)" + (
-                " · Cancelled" if cancelled else ""
+            errors = list(result.errors)
+            if result.truncated:
+                errors.insert(0, "Only the most recently pushed repositories were scanned.")
+            self.display_findings(
+                result.findings,
+                source_label=f"GitHub ({result.username or 'user'}, {result.scanned_repos} repos)",
+                errors=errors,
+                cancelled=cancelled,
             )
-            self.display_findings(result.findings, source_label=label, errors=result.errors)
 
         self.app.run_background_task(
             "GitHub Scan",
@@ -392,12 +432,15 @@ class ScannerTab(ctk.CTkFrame):
         *,
         source_label: str = "Scan",
         errors: Sequence[str] = (),
+        cancelled: bool = False,
     ) -> None:
-        """Render scan findings into the Findings list."""
+        """Render scan findings, followed by anything that could not be checked."""
         self._findings = list(findings)
         for child in self.findings_scroll.winfo_children():
             child.destroy()
 
+        if cancelled:
+            source_label += " · Cancelled"
         summary_text = f"{source_label} · {summarize_findings(self._findings)}"
         if errors:
             summary_text += f" ({len(errors)} warning(s))"
@@ -406,16 +449,42 @@ class ScannerTab(ctk.CTkFrame):
         self._switch_results_view("Findings")
 
         if not self._findings:
+            # Only a scan that finished and could read everything may be called clean.
+            if cancelled:
+                text, color = "Scan stopped early — nothing matched so far.", COLOR_WARNING
+            elif errors:
+                text, color = (
+                    "No indicators matched, but some items could not be checked.",
+                    COLOR_WARNING,
+                )
+            else:
+                text, color = (
+                    "✓ Clean — no PolinRider, GhostAction, or wfx indicators matched.",
+                    COLOR_SUCCESS,
+                )
+            ctk.CTkLabel(
+                self.findings_scroll, text=text, text_color=color, font=font_heading()
+            ).grid(row=0, column=0, padx=10, pady=24, sticky="w")
+
+        shown = self._findings[:_MAX_RENDERED_FINDINGS]
+        for idx, finding in enumerate(shown):
+            self._render_finding_card(idx, finding)
+
+        notes = [f"• {error}" for error in errors[:_MAX_RENDERED_WARNINGS]]
+        if len(errors) > _MAX_RENDERED_WARNINGS:
+            notes.append(f"… and {len(errors) - _MAX_RENDERED_WARNINGS} more warning(s).")
+        if len(self._findings) > len(shown):
+            notes.insert(0, f"Showing the first {len(shown)} of {len(self._findings)} findings.")
+        if notes:
             ctk.CTkLabel(
                 self.findings_scroll,
-                text="✓ Clean — no PolinRider, GhostAction, or wfx indicators matched.",
-                text_color=COLOR_SUCCESS,
-                font=font_heading(),
-            ).grid(row=0, column=0, padx=10, pady=24, sticky="w")
-            return
-
-        for idx, finding in enumerate(self._findings):
-            self._render_finding_card(idx, finding)
+                text="\n".join(notes),
+                justify="left",
+                anchor="w",
+                wraplength=860,
+                font=font_small(),
+                text_color=COLOR_TEXT_MUTED,
+            ).grid(row=len(shown) + 1, column=0, padx=10, pady=(8, 16), sticky="ew")
 
     def _render_finding_card(self, row_idx: int, finding: Finding) -> None:
         card = ctk.CTkFrame(
@@ -517,7 +586,7 @@ class ScannerTab(ctk.CTkFrame):
                 rule_id=finding.rule_id,
                 campaign=finding.campaign,
             )
-        except (FileNotFoundError, QuarantineError) as exc:
+        except (OSError, QuarantineError) as exc:
             messagebox.showerror("Quarantine Failed", str(exc))
             return
 
@@ -627,7 +696,7 @@ class ScannerTab(ctk.CTkFrame):
 
         try:
             restored = qm.restore_file(entry.quarantine_id, overwrite=overwrite)
-        except QuarantineError as exc:
+        except (OSError, QuarantineError) as exc:
             messagebox.showerror("Restore Failed", str(exc))
             return
 
@@ -656,7 +725,11 @@ class ScannerTab(ctk.CTkFrame):
             "Permanently delete ALL quarantined files?\n\nThis cannot be undone.",
         ):
             return
-        result = self.app.services.quarantine_manager.empty_quarantine()
+        try:
+            result = self.app.services.quarantine_manager.empty_quarantine()
+        except QuarantineError as exc:
+            messagebox.showerror("Empty Vault Failed", str(exc))
+            return
         if result.failed:
             messagebox.showwarning(
                 "Partial Cleanup",

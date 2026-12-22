@@ -135,9 +135,9 @@
       "severity": "critical",
       "target": "windows_persistence",
       "regex_patterns": [
-        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).*(?:postcss|woff2|fa-solid|polin|tasksjacker).*\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)",
-        "(?:node(?:\\.exe)?|wscript(?:\\.exe)?|cscript(?:\\.exe)?|mshta(?:\\.exe)?)\\s+.*(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).*\\.(?:js|cjs|mjs|txt|woff2|orc)",
-        "powershell(?:\\.exe)?\\s+.*-(?:e|enc|encodedcommand)\\s+[A-Za-z0-9+/=]{20,}"
+        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).{0,300}(?:postcss|woff2|fa-solid|polin|tasksjacker).{0,300}\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)",
+        "(?:node|wscript|cscript|mshta)(?:\\.exe)?[\"']?\\s+[^\\r\\n]{0,200}?(?:AppData\\\\(?:Local|Roaming)|\\\\Temp)\\\\(?!(?:npm\\\\node_modules|npm-cache\\\\_npx|nvm|fnm|pnpm|Yarn|Volta|Programs)\\\\)(?:(?!\\.exe\\b)[^\"\\r\\n]){0,300}?\\.(?:js|cjs|mjs|txt|woff2|orc)\\b",
+        "(?:powershell|pwsh)(?:\\.exe)?[\"']?\\s+[^\\r\\n]{0,300}-e(?:c|nc?[a-z]{0,12})?\\s+[\"']?[A-Za-z0-9+/=]{20,}"
       ],
       "case_sensitive": false,
       "description": "Detects Windows Startup, Run key, or Scheduled Task persistence commands invoking hidden script payloads or encoded PowerShell from AppData or Temp.",

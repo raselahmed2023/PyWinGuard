@@ -26,9 +26,9 @@
       "name": "Self-Hosted Runner Cache Cleanup Backdoor",
       "severity": "critical",
       "target": "workflow_content",
-      "all_of": [
-        "runs-on: self-hosted",
-        "Cache Cleanup"
+      "all_of": ["Cache Cleanup"],
+      "regex_patterns": [
+        "runs-on:\\s*(?:\\[[^\\]\\n]{0,200}|-\\s*)?['\"]?self-hosted"
       ],
       "description": "Disguised workflow targeting self-hosted runners to harvest host credentials and cloud metadata.",
       "remediation": "Immediately quarantine or remove the workflow, revoke runner registration tokens, inspect the self-hosted runner host for persistence, and rotate all accessible cloud and CI credentials.",
@@ -39,9 +39,9 @@
       "name": "Full Git History Secret Mining",
       "severity": "high",
       "target": "workflow_content",
-      "all_of": [
-        "fetch-depth: 0",
-        "git log -p --all"
+      "all_of": ["fetch-depth: 0"],
+      "regex_patterns": [
+        "git\\s+log\\s(?=[^\\n|;&]{0,200}(?:-p|--patch)\\b)(?=[^\\n|;&]{0,200}--all\\b)"
       ],
       "description": "Clones full repository history inside CI to scrape historical commits for secrets.",
       "remediation": "Verify whether this workflow is legitimate. If unauthorized, delete the workflow and rotate any secrets that ever existed in git commit history.",
@@ -53,9 +53,9 @@
       "severity": "critical",
       "target": "workflow_content",
       "regex_patterns": [
-        "toJson\\s*\\(\\s*secrets\\s*\\)",
-        "curl\\s+[^\\n]*(?:-d|--data(?:-binary|-raw)?|-F)\\s+[^\\n]*(?:env|printenv|secrets|base64|git\\s+log)",
-        "curl\\s+[^\\n]*https?://\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?"
+        "(?i:toJson)\\s*\\(\\s*secrets\\s*\\)",
+        "curl\\s+[^\\n]{0,300}(?:-d|--data(?:-binary|-raw)?|-F)\\s+[^\\n]{0,300}(?:env|printenv|secrets|base64|git\\s+log)",
+        "curl\\s+[^\\n]{0,300}https?://(?!127\\.|0\\.0\\.0\\.0)\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?"
       ],
       "description": "Detects workflows serializing the entire secrets context, piping environment variables or git logs into curl POST bodies, or posting data to raw IPv4 endpoints.",
       "remediation": "Treat all workflow-accessible secrets as compromised. Remove the workflow, inspect GitHub audit logs for hijacked maintainer tokens, and rotate credentials immediately.",

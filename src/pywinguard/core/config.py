@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import sysconfig
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -28,8 +29,9 @@ class AppPaths:
 def get_resource_root() -> Path:
     """Resolve the base directory containing bundled rules/, presets/, and schemas/.
 
-    Supports both PyInstaller frozen bundles (``sys._MEIPASS``) and editable
-    source checkouts.
+    Supports PyInstaller frozen bundles (``sys._MEIPASS``), source checkouts, and regular
+    ``pip install`` layouts. The current directory is deliberately never used: a scanned
+    repository could otherwise supply its own rules and registry presets.
     """
     meipass = getattr(sys, "_MEIPASS", None)
     if meipass:
@@ -40,7 +42,12 @@ def get_resource_root() -> Path:
     if (source_root / "rules").is_dir():
         return source_root
 
-    return Path.cwd().resolve()
+    for scheme in (sysconfig.get_default_scheme(), sysconfig.get_preferred_scheme("user")):
+        installed = Path(sysconfig.get_path("data", scheme)) / "share" / "pywinguard"
+        if (installed / "rules").is_dir():
+            return installed.resolve()
+
+    return source_root
 
 
 def get_app_data_dir(app_name: str = APP_NAME) -> Path:

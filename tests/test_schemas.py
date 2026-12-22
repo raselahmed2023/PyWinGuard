@@ -139,7 +139,9 @@ def test_telemetry_registry_values_are_reversible_and_consistent() -> None:
                 assert isinstance(revert_val, str)
 
         if "requires_admin" in item:
-            expected_admin = reg["hive"] == "HKLM"
+            # Windows denies standard users write access to HKCU Software/Policies as well.
+            is_policy = reg["path"].lower().startswith("software\\policies\\")
+            expected_admin = reg["hive"] == "HKLM" or is_policy
             assert item["requires_admin"] is expected_admin, (
                 f"Tweak {item['id']} requires_admin mismatch for hive {reg['hive']}"
             )

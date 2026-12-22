@@ -56,7 +56,8 @@ Every rule file in `rules/` is validated against [`schemas/threat_rule.schema.js
 ### Guidelines for Rule PRs
 1. **Unique Rule ID:** Pick a prefix matching the campaign (`^[A-Z]{2,8}-\d{3,4}$`) and confirm no duplicate IDs exist across `rules/*.json`.
 2. **Minimize False Positives:** Scope `file_content` rules with `file_globs` and pair broad keywords using `all_of` + `any_of` or `exclude_patterns`.
-3. **Add Unit Tests:** Add positive and clean negative test cases in `tests/test_rule_engine.py`.
+3. **Bound Your Regexes:** Prefer `.{0,300}` over `.*`; scanned files are untrusted and can be crafted to make a pattern very slow.
+4. **Add Unit Tests:** Add positive and clean negative test cases in `tests/test_rule_engine.py`.
 
 ---
 
@@ -67,7 +68,7 @@ Both `presets/telemetry.json` and `presets/bloatware.json` are validated against
 ### Telemetry Registry Tweaks (`presets/telemetry.json`)
 - Every tweak **must** specify `hive` (`HKCU` or `HKLM`), `path`, `name`, `type` (`REG_DWORD`, `REG_QWORD`, `REG_SZ`, `REG_EXPAND_SZ`), `apply_value`, and `revert_value`.
 - `apply_value` must differ from `revert_value` and match the registry value type (`int` for DWORD/QWORD, `str` for SZ/EXPAND_SZ).
-- Keep `minimal` tweaks strictly non-destructive (`low` risk) and set `requires_admin` consistently (`false` for `HKCU`, `true` for `HKLM`).
+- Keep `minimal` tweaks strictly non-destructive (`low` risk) and set `requires_admin` consistently (`true` for `HKLM` and for `HKCU` paths under `Software\Policies`, which Windows also locks for standard users; `false` otherwise).
 
 ### UWP Bloatware Entries (`presets/bloatware.json`)
 - `package_name` must match `^[A-Za-z0-9][A-Za-z0-9._-]{1,127}$` (no spaces, wildcards, or PowerShell metacharacters).
@@ -78,5 +79,6 @@ Both `presets/telemetry.json` and `presets/bloatware.json` are validated against
 
 ## Code Contribution Guidelines
 - Keep scans strictly read-only and destructive file/registry operations reversible.
-- Never execute shell commands with `shell=True`.
+- Never execute shell commands with `shell=True`. Launch external tools through `pywinguard.core.system.run_tool`, using an absolute path.
+- Treat scanned repositories as hostile: do not follow links out of them, and do not run anything they configure.
 - Add `pytest` unit tests for new behavior (mocking `winreg`, `subprocess`, `psutil`, and `requests` so CI stays safe and offline).

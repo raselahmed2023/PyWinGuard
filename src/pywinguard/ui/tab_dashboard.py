@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import contextlib
+import threading
 import tkinter as tk
 from collections.abc import Callable
-from pathlib import Path
+from dataclasses import dataclass
 from tkinter import messagebox
 from typing import TYPE_CHECKING
 
@@ -15,14 +16,15 @@ from pywinguard.optimizer.cleaner import CleanupResult
 from pywinguard.optimizer.memory import (
     MemoryTrimResult,
     ProcessMemoryInfo,
-    ProtectedProcessError,
+    SystemSnapshot,
+    TerminateResult,
     get_system_snapshot,
     terminate_process,
     trim_working_sets,
 )
 from pywinguard.scanner.local_scanner import LocalScanResult
-from pywinguard.scanner.rule_engine import Finding
 from pywinguard.ui.app import format_bytes
+from pywinguard.ui.tab_optimizer import confirm_cleanup
 from pywinguard.ui.theme import (
     BORDER_WIDTH,
     COLOR_ACCENT,
@@ -50,10 +52,30 @@ from pywinguard.ui.theme import (
 )
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from pywinguard.ui.app import PyWinGuardApp
 
 _TOP_PROCESS_ROWS = 8
 _REFRESH_INTERVAL_MS = 2000
+_SNAPSHOT_POLL_MS = 100
+
+
+@dataclass(slots=True)
+class _ProcessRow:
+    """Widgets of one table row plus what they currently show.
+
+    Reconfiguring a CustomTkinter widget redraws it, which costs tens of milliseconds. Cell
+    text therefore goes through ``StringVar`` and widgets change only when they have to.
+    """
+
+    frame: ctk.CTkFrame
+    cells: tuple[tk.StringVar, ...]
+    protected_label: ctk.CTkLabel
+    end_button: ctk.CTkButton
+    process: ProcessMemoryInfo | None = None
+    visible: bool = True
+    shows_end_button: bool | None = None
 
 
 class DashboardTab(ctk.CTkFrame):
@@ -64,17 +86,11 @@ class DashboardTab(ctk.CTkFrame):
         self.app = app
         self._refresh_after_id: str | None = None
         self._stopped = False
-        self._row_widgets: list[
-            tuple[
-                ctk.CTkFrame,
-                ctk.CTkLabel,
-                ctk.CTkLabel,
-                ctk.CTkLabel,
-                ctk.CTkLabel,
-                ctk.CTkLabel,
-                ctk.CTkButton,
-            ]
-        ] = []
+        self._snapshot_thread: threading.Thread | None = None
+        self._snapshot: SystemSnapshot | None = None
+        self._rows: list[_ProcessRow] = []
+        self._hero_ram_text = tk.StringVar(self, "-- GB Free RAM")
+        self._hero_metrics_text = tk.StringVar(self, "CPU --%  ·  RAM --%  ·  Disk Free -- GB")
 
         self.grid_columnconfigure(0, weight=1)
         self.grid_rowconfigure(2, weight=1)
@@ -83,7 +99,6 @@ class DashboardTab(ctk.CTkFrame):
         self._build_action_cards()
         self._build_process_table()
         self.refresh_snapshot()
-        self._schedule_refresh()
 
     def _build_hero_card(self) -> None:
         hero = ctk.CTkFrame(
@@ -108,7 +123,7 @@ class DashboardTab(ctk.CTkFrame):
 
         self.hero_ram_label = ctk.CTkLabel(
             left,
-            text="-- GB Free RAM",
+            textvariable=self._hero_ram_text,
             font=font_hero(),
             text_color=COLOR_TEXT,
         )
@@ -116,7 +131,7 @@ class DashboardTab(ctk.CTkFrame):
 
         self.hero_metrics_label = ctk.CTkLabel(
             left,
-            text="CPU --%  ·  RAM --%  ·  Disk Free -- GB",
+            textvariable=self._hero_metrics_text,
             font=font_body(),
             text_color=COLOR_TEXT_MUTED,
         )
@@ -201,7 +216,7 @@ class DashboardTab(ctk.CTkFrame):
             (
                 "◈",
                 "Threat Scan",
-                "Repos & persistence",
+                "Startup, tasks & runners",
                 "Run Scan",
                 self._on_quick_persistence_scan,
             ),
@@ -331,17 +346,37 @@ class DashboardTab(ctk.CTkFrame):
             row.grid(row=row_idx, column=0, pady=2, sticky="ew")
             row.grid_columnconfigure(1, weight=1)
 
+            cells = tuple(tk.StringVar(self, "-") for _ in range(4))
             pid_lbl = ctk.CTkLabel(
-                row, text="-", width=72, anchor="w", font=font_small(), text_color=COLOR_TEXT_MUTED
+                row,
+                textvariable=cells[0],
+                width=72,
+                anchor="w",
+                font=font_small(),
+                text_color=COLOR_TEXT_MUTED,
             )
             name_lbl = ctk.CTkLabel(
-                row, text="-", anchor="w", font=font_body(bold=True), text_color=COLOR_TEXT
+                row,
+                textvariable=cells[1],
+                anchor="w",
+                font=font_body(bold=True),
+                text_color=COLOR_TEXT,
             )
             mem_lbl = ctk.CTkLabel(
-                row, text="-", width=105, anchor="e", font=font_body(), text_color=COLOR_TEXT
+                row,
+                textvariable=cells[2],
+                width=105,
+                anchor="e",
+                font=font_body(),
+                text_color=COLOR_TEXT,
             )
             cpu_lbl = ctk.CTkLabel(
-                row, text="-", width=72, anchor="e", font=font_small(), text_color=COLOR_TEXT_MUTED
+                row,
+                textvariable=cells[3],
+                width=72,
+                anchor="e",
+                font=font_small(),
+                text_color=COLOR_TEXT_MUTED,
             )
             protected_lbl = ctk.CTkLabel(
                 row,
@@ -363,6 +398,7 @@ class DashboardTab(ctk.CTkFrame):
                 hover_color=COLOR_DANGER_GHOST_HOVER,
                 text_color=COLOR_TEXT_MUTED,
                 font=font_small(bold=True),
+                command=lambda index=row_idx: self._on_end_row(index),
             )
 
             pid_lbl.grid(row=0, column=0, padx=10, pady=6, sticky="w")
@@ -372,61 +408,91 @@ class DashboardTab(ctk.CTkFrame):
             protected_lbl.grid(row=0, column=4, padx=10, pady=6, sticky="e")
             end_btn.grid(row=0, column=4, padx=10, pady=6, sticky="e")
 
-            self._row_widgets.append(
-                (row, pid_lbl, name_lbl, mem_lbl, cpu_lbl, protected_lbl, end_btn)
-            )
+            self._rows.append(_ProcessRow(row, cells, protected_lbl, end_btn))
 
     def refresh_snapshot(self) -> None:
-        """Fetch live CPU/RAM/Disk stats and top processes and update Overview."""
-        if self._stopped:
+        """Collect live system stats on a worker thread, then update the Overview.
+
+        Listing every process can take over half a second, which would freeze the window.
+        """
+        if self._stopped or self._snapshot_thread is not None:
             return
-        snap = get_system_snapshot(top_n=_TOP_PROCESS_ROWS)
-        self.hero_ram_label.configure(text=f"{snap.ram_free_gb:.1f} GB Free RAM")
-        self.hero_metrics_label.configure(
-            text=(
-                f"CPU {snap.cpu_percent:.0f}%  ·  "
-                f"RAM {snap.ram_percent:.0f}% of {snap.ram_total_gb:.1f} GB  ·  "
-                f"Disk Free {snap.disk_free_gb:.0f} GB"
-            )
+        self._cancel_scheduled_refresh()
+        self._snapshot = None
+        self._snapshot_thread = threading.Thread(target=self._collect_snapshot, daemon=True)
+        self._snapshot_thread.start()
+        self._refresh_after_id = self.after(_SNAPSHOT_POLL_MS, self._finish_snapshot)
+
+    def _collect_snapshot(self) -> None:
+        # Runs off the UI thread, so it must not touch any widget.
+        with contextlib.suppress(Exception):
+            self._snapshot = get_system_snapshot(top_n=_TOP_PROCESS_ROWS)
+
+    def _finish_snapshot(self) -> None:
+        self._refresh_after_id = None
+        if self._stopped or self._snapshot_thread is None:
+            return
+        if self._snapshot_thread.is_alive():
+            self._refresh_after_id = self.after(_SNAPSHOT_POLL_MS, self._finish_snapshot)
+            return
+        self._snapshot_thread = None
+        if self._snapshot is not None:
+            self._show_snapshot(self._snapshot)
+        self._refresh_after_id = self.after(_REFRESH_INTERVAL_MS, self.refresh_snapshot)
+
+    def _show_snapshot(self, snap: SystemSnapshot) -> None:
+        self._hero_ram_text.set(f"{snap.ram_free_gb:.1f} GB Free RAM")
+        self._hero_metrics_text.set(
+            f"CPU {snap.cpu_percent:.0f}%  ·  "
+            f"RAM {snap.ram_percent:.0f}% of {snap.ram_total_gb:.1f} GB  ·  "
+            f"Disk Free {snap.disk_free_gb:.0f} GB"
         )
 
-        for idx, widgets in enumerate(self._row_widgets):
-            row, pid_lbl, name_lbl, mem_lbl, cpu_lbl, protected_lbl, end_btn = widgets
-            if idx < len(snap.top_processes):
-                proc: ProcessMemoryInfo = snap.top_processes[idx]
-                pid_lbl.configure(text=str(proc.pid))
-                name_lbl.configure(text=proc.name)
-                mem_lbl.configure(text=f"{proc.memory_mb:.0f} MB")
-                cpu_lbl.configure(text=f"{proc.cpu_percent:.1f}%")
-                if proc.protected:
-                    end_btn.grid_remove()
-                    protected_lbl.grid()
+        for idx, row in enumerate(self._rows):
+            row.process = snap.top_processes[idx] if idx < len(snap.top_processes) else None
+            if (row.process is not None) != row.visible:
+                row.visible = row.process is not None
+                if row.visible:
+                    row.frame.grid()
                 else:
-                    protected_lbl.grid_remove()
-                    end_btn.configure(command=lambda p=proc: self._on_end_process(p))
-                    end_btn.grid()
-                row.grid()
-            else:
-                row.grid_remove()
+                    row.frame.grid_remove()
+            if row.process is None:
+                continue
 
-    def _schedule_refresh(self) -> None:
-        if self._stopped:
-            return
-        self._refresh_after_id = self.after(_REFRESH_INTERVAL_MS, self._refresh_tick)
+            proc = row.process
+            texts = (
+                str(proc.pid),
+                proc.name,
+                f"{proc.memory_mb:.0f} MB",
+                f"{proc.cpu_percent:.1f}%",
+            )
+            for cell, text in zip(row.cells, texts, strict=True):
+                if cell.get() != text:
+                    cell.set(text)
 
-    def _refresh_tick(self) -> None:
-        if self._stopped:
-            return
-        self.refresh_snapshot()
-        self._schedule_refresh()
+            if row.shows_end_button is not (not proc.protected):
+                row.shows_end_button = not proc.protected
+                shown, hidden = row.end_button, row.protected_label
+                if proc.protected:
+                    shown, hidden = hidden, shown
+                hidden.grid_remove()
+                shown.grid()
 
-    def stop_polling(self) -> None:
-        """Cancel the periodic 2-second system monitor refresh timer."""
-        self._stopped = True
+    def _cancel_scheduled_refresh(self) -> None:
         if self._refresh_after_id is not None:
             with contextlib.suppress(Exception):
                 self.after_cancel(self._refresh_after_id)
             self._refresh_after_id = None
+
+    def stop_polling(self) -> None:
+        """Cancel the periodic system monitor refresh timer."""
+        self._stopped = True
+        self._cancel_scheduled_refresh()
+
+    def _on_end_row(self, index: int) -> None:
+        process = self._rows[index].process
+        if process is not None:
+            self._on_end_process(process)
 
     def _on_end_process(self, proc: ProcessMemoryInfo) -> None:
         if not messagebox.askyesno(
@@ -434,49 +500,48 @@ class DashboardTab(ctk.CTkFrame):
             f"Terminate '{proc.name}' (PID {proc.pid})?",
         ):
             return
-        try:
-            res = terminate_process(proc.pid)
-        except ProtectedProcessError as exc:
-            messagebox.showwarning("Protected Process", str(exc))
-            return
 
-        if res.success:
-            self.app.set_status(res.message)
-        else:
-            messagebox.showwarning("Unable to End Process", res.message)
-        self.refresh_snapshot()
+        def _done(result: TerminateResult, _cancelled: bool) -> None:
+            if result.success:
+                self.app.set_status(result.message)
+            else:
+                messagebox.showwarning("Unable to End Process", result.message)
+            self.refresh_snapshot()
+
+        self.app.run_background_task(
+            "End Process",
+            terminate_process,
+            proc.pid,
+            expected_name=proc.name,
+            on_complete=_done,
+            on_error=lambda exc: messagebox.showwarning("Unable to End Process", str(exc)),
+        )
 
     def _on_smart_scan(self) -> None:
+        folder = self.app.scanner_tab.selected_folder()
+        self._run_scan("Smart Scan", [folder] if folder is not None else [])
+
+    def _on_quick_persistence_scan(self) -> None:
+        self._run_scan("Persistence Scan", [])
+
+    def _run_scan(self, label: str, folders: list[Path]) -> None:
+        """Scan ``folders`` plus Windows persistence and show the outcome in the Scanner tab."""
+
         def _done(result: LocalScanResult, cancelled: bool) -> None:
-            if cancelled:
-                return
-            label = f"Smart Scan ({result.scanned_files} files)"
             self.app.scanner_tab.display_findings(
                 result.findings,
-                source_label=label,
+                source_label=f"{label} ({result.scanned_files} files)" if folders else label,
                 errors=result.errors,
+                cancelled=cancelled,
             )
             self.app.select_tab("scanner")
 
         self.app.run_background_task(
-            "Smart Security Scan",
+            label,
             self.app.services.local_scanner.scan_directories,
-            [Path.cwd()],
+            folders,
             include_git_history=True,
             include_persistence=True,
-            on_complete=_done,
-        )
-
-    def _on_quick_persistence_scan(self) -> None:
-        def _done(findings: list[Finding], cancelled: bool) -> None:
-            if cancelled:
-                return
-            self.app.scanner_tab.display_findings(findings, source_label="Persistence Scan")
-            self.app.select_tab("scanner")
-
-        self.app.run_background_task(
-            "Persistence Scan",
-            self.app.services.local_scanner.scan_persistence,
             on_complete=_done,
         )
 
@@ -504,19 +569,28 @@ class DashboardTab(ctk.CTkFrame):
         )
 
     def _on_quick_cleanup(self) -> None:
+        targets = [
+            target
+            for target in self.app.services.cleanup_manager.available_targets()
+            if target.default_enabled
+        ]
+        if not confirm_cleanup(targets):
+            return
+
         def _done(result: CleanupResult, cancelled: bool) -> None:
-            if cancelled:
-                return
-            messagebox.showinfo(
-                "Cleanup Complete",
+            message = (
                 f"Freed {format_bytes(result.freed_bytes)} "
-                f"({result.deleted_files} deleted, {result.skipped_locked} locked skipped).",
+                f"({result.deleted_files} deleted, {result.skipped_locked} locked skipped, "
+                f"{result.skipped_recent} recent kept)."
             )
+            if result.errors:
+                message += f"\n\n{len(result.errors)} warning(s), first: {result.errors[0]}"
+            messagebox.showinfo("Cleanup Cancelled" if cancelled else "Cleanup Complete", message)
 
         self.app.run_background_task(
             "Safe Cleanup",
             self.app.services.cleanup_manager.run_cleanup,
-            None,
+            [target.target_id for target in targets],
             on_complete=_done,
         )
 

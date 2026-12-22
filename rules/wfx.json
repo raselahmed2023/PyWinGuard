@@ -24,12 +24,8 @@
       "name": "wfx Sandwich Commit Messages",
       "severity": "critical",
       "target": "git_commit_message",
-      "patterns": [
-        "ci: refresh build cache",
-        "ci: restore",
-        "ci: cleanup",
-        "chore: add ci helper",
-        "chore: add dependency audit workflow"
+      "regex_patterns": [
+        "^(?:ci: refresh build cache|ci: restore|ci: cleanup|chore: add ci helper|chore: add dependency audit workflow)[ \\t]*(?:\\(#\\d+\\))?[ \\t]*(?:\\r?\\n|$)"
       ],
       "case_sensitive": false,
       "description": "Detects commit messages characteristic of wfx sandwich-commit attacks that temporarily inject, run, and revert CI credential-stealing scripts.",
@@ -50,29 +46,18 @@
     },
     {
       "id": "WFX-004",
-      "name": "Suspicious package.json postinstall Hook",
+      "name": "Suspicious package.json Install Hook",
       "severity": "high",
       "target": "file_content",
       "file_globs": [
         "package.json",
         "**/package.json"
       ],
-      "all_of": ["\"postinstall\""],
-      "any_of": [
-        ".ci-",
-        "curl ",
-        "wget ",
-        "bash ",
-        "sh ",
-        "powershell",
-        "base64",
-        "eval(",
-        "node -e",
-        "| sh",
-        "| bash"
+      "regex_patterns": [
+        "\"(?:pre|post)?install\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){0,2000}?(?:\\.ci-|\\b(?:curl|wget|bash|sh|powershell|pwsh|base64)\\b|\\beval\\s*\\(|\\bnode\\s+(?:-e|--eval)\\b)"
       ],
       "case_sensitive": false,
-      "description": "Detects package.json postinstall lifecycle hooks executing hidden .ci-*.sh scripts, remote downloaders, or obfuscated shell commands.",
+      "description": "Detects package.json preinstall, install, and postinstall lifecycle hooks executing hidden .ci-*.sh scripts, remote downloaders, or obfuscated shell commands.",
       "remediation": "Inspect package.json diffs before running npm/pnpm/yarn install. Quarantine or revert unauthorized changes and pass --ignore-scripts until verified.",
       "tags": ["wfx", "postinstall", "npm"]
     },

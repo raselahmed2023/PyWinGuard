@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pywinguard.core.config import get_app_paths
+from pywinguard.core.system import powershell_command, run_tool
 
 MAX_BACKUP_BYTES = 100 * 1024  # < 100 KB lightweight JSON guarantee
 _RESTORE_DESC_SAFE_RE = re.compile(r"[^A-Za-z0-9 _.-]+")
@@ -96,21 +97,14 @@ def create_restore_point(
     if not sanitized:
         sanitized = "PyWinGuard Pre-Debloat Restore Point"
 
+    # Windows allows one restore point per 24 hours by default and reports a skipped request
+    # only as a warning with exit code 0, so warnings must count as failures here.
     ps_command = (
         f"Checkpoint-Computer -Description '{sanitized}' "
-        "-RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop"
+        "-RestorePointType 'MODIFY_SETTINGS' -ErrorAction Stop -WarningAction Stop"
     )
     try:
-        proc = subprocess.run(
-            ["powershell", "-NoProfile", "-NonInteractive", "-Command", ps_command],
-            capture_output=True,
-            text=True,
-            encoding="utf-8",
-            errors="replace",
-            timeout=timeout,
-            shell=False,
-            check=False,
-        )
+        proc = run_tool(powershell_command(ps_command), timeout=timeout)
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
         return RestorePointResult(
             created=False,
@@ -181,7 +175,7 @@ class RegistryBackupManager:
 
         try:
             raw = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
+        except (OSError, ValueError) as exc:
             raise BackupError(f"Unable to read registry backup {path.name}: {exc}") from exc
 
         if not isinstance(raw, dict) or not isinstance(raw.get("entries"), list):
@@ -221,8 +215,8 @@ class RegistryBackupManager:
             try:
                 size_bytes = candidate.stat().st_size
                 raw = json.loads(candidate.read_text(encoding="utf-8"))
-                entries = raw.get("entries", [])
-                if not isinstance(raw, dict) or not isinstance(entries, list):
+                entries = raw.get("entries") if isinstance(raw, dict) else None
+                if not isinstance(entries, list):
                     continue
                 summaries.append(
                     RegistryBackupInfo(
@@ -234,7 +228,7 @@ class RegistryBackupManager:
                         preset_label=str(raw.get("preset_label", "")),
                     )
                 )
-            except (OSError, json.JSONDecodeError):
+            except (OSError, ValueError):
                 continue
 
         return summaries

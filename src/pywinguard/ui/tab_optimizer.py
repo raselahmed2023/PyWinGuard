@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from tkinter import messagebox
 from typing import TYPE_CHECKING
 
@@ -48,12 +49,23 @@ def truncate_command(command: str, max_len: int = 72) -> str:
     return cleaned[: max_len - 3] + "..."
 
 
+def confirm_cleanup(targets: Sequence[CleanupTargetInfo]) -> bool:
+    """Ask before a cleanup, which deletes files without a backup."""
+    names = "\n".join(f"  • {target.label}" for target in targets)
+    return messagebox.askyesno(
+        "Confirm Cleanup",
+        f"Permanently delete the contents of:\n\n{names}\n\n"
+        "Files in use and temp files from the last 24 hours are kept. This cannot be undone.",
+    )
+
+
 class OptimizerTab(ctk.CTkFrame):
     """Temp/browser/dev cache cleanup, RAM working-set trim, and Startup manager."""
 
     def __init__(self, master: ctk.CTkBaseClass, *, app: PyWinGuardApp) -> None:
         super().__init__(master, fg_color="transparent")
         self.app = app
+        self._targets: list[CleanupTargetInfo] = []
         self._target_vars: dict[str, ctk.BooleanVar] = {}
         self._target_size_labels: dict[str, ctk.CTkLabel] = {}
         self._startup_switches: dict[str, ctk.CTkSwitch] = {}
@@ -105,8 +117,8 @@ class OptimizerTab(ctk.CTkFrame):
         targets_frame.grid(row=2, column=0, padx=PAD_CARD, pady=(0, 10), sticky="ew")
         targets_frame.grid_columnconfigure(0, weight=1)
 
-        targets: list[CleanupTargetInfo] = self.app.services.cleanup_manager.available_targets()
-        for idx, target in enumerate(targets):
+        self._targets = self.app.services.cleanup_manager.available_targets()
+        for idx, target in enumerate(self._targets):
             var = ctk.BooleanVar(value=target.default_enabled)
             self._target_vars[target.target_id] = var
 
@@ -291,9 +303,13 @@ class OptimizerTab(ctk.CTkFrame):
                 if lbl is not None:
                     lbl.configure(text=format_bytes(size_bytes))
             suffix = " (cancelled)" if cancelled else ""
+            if preview.errors:
+                suffix += (
+                    f" · {len(preview.errors)} warning(s): {truncate_command(preview.errors[0])}"
+                )
             self.cleanup_status_label.configure(
                 text=f"Estimated: {format_bytes(preview.total_bytes)} "
-                f"({preview.total_files} files){suffix}"
+                f"({preview.total_files} files, {preview.skipped_recent} recent kept){suffix}"
             )
 
         self.app.run_background_task(
@@ -309,15 +325,23 @@ class OptimizerTab(ctk.CTkFrame):
             messagebox.showinfo("No Targets Selected", "Select at least one cleanup category.")
             return
 
+        if not confirm_cleanup([t for t in self._targets if t.target_id in selected]):
+            return
+
         def _done(result: CleanupResult, cancelled: bool) -> None:
             for target_id, freed in result.bytes_by_target.items():
                 lbl = self._target_size_labels.get(target_id)
                 if lbl is not None:
                     lbl.configure(text=f"Freed {format_bytes(freed)}")
             suffix = " (cancelled)" if cancelled else ""
+            if result.errors:
+                suffix += (
+                    f" · {len(result.errors)} warning(s): {truncate_command(result.errors[0])}"
+                )
             self.cleanup_status_label.configure(
                 text=f"Freed {format_bytes(result.freed_bytes)} · "
-                f"{result.deleted_files} deleted, {result.skipped_locked} locked{suffix}"
+                f"{result.deleted_files} deleted, {result.skipped_locked} locked, "
+                f"{result.skipped_recent} recent kept{suffix}"
             )
 
         self.app.run_background_task(
@@ -431,7 +455,7 @@ class OptimizerTab(ctk.CTkFrame):
             else:
                 switch.deselect()
             switch.configure(text="On" if entry.enabled else "Off")
-            messagebox.showwarning("Permission Required", res.message)
+            messagebox.showwarning("Startup Item Not Changed", res.message)
             return
 
         switch.configure(text="On" if res.enabled else "Off")

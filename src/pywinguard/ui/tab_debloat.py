@@ -24,6 +24,7 @@ from pywinguard.ui.theme import (
     COLOR_DANGER,
     COLOR_DANGER_BORDER,
     COLOR_DANGER_GHOST_HOVER,
+    COLOR_HERO_ACCENT_SOFT,
     COLOR_HERO_BG,
     COLOR_HERO_BORDER,
     COLOR_PILL_HOVER,
@@ -40,6 +41,7 @@ from pywinguard.ui.theme import (
     RADIUS_CARD,
     RADIUS_CONTROL,
     RISK_COLORS,
+    ThemePair,
     font_body,
     font_heading,
     font_small,
@@ -53,6 +55,12 @@ def format_backup_label(info: RegistryBackupInfo) -> str:
     """Format a RegistryBackupInfo entry for the Undo/Revert dropdown."""
     preset = info.preset_label or "custom"
     return f"{info.filename} ({preset}, {info.entry_count} keys, {format_bytes(info.size_bytes)})"
+
+
+def _set_status(label: ctk.CTkLabel, text: str, color: ThemePair) -> None:
+    """Update a status label only when it changes, because every redraw is slow."""
+    if label.cget("text") != text:
+        label.configure(text=text, text_color=color)
 
 
 class DebloatTab(ctk.CTkFrame):
@@ -116,8 +124,8 @@ class DebloatTab(ctk.CTkFrame):
             values=["Minimal", "Standard", "Custom"],
             corner_radius=RADIUS_CONTROL,
             fg_color=COLOR_PILL_TRACK,
-            selected_color=COLOR_ACCENT,
-            selected_hover_color=COLOR_ACCENT_HOVER,
+            selected_color=COLOR_HERO_ACCENT_SOFT,
+            selected_hover_color=COLOR_HERO_ACCENT_SOFT,
             unselected_color=COLOR_PILL_TRACK,
             unselected_hover_color=COLOR_PILL_HOVER,
             text_color=COLOR_TEXT,
@@ -257,8 +265,8 @@ class DebloatTab(ctk.CTkFrame):
             values=[tweaks_label, apps_label],
             corner_radius=RADIUS_CONTROL,
             fg_color=COLOR_PILL_TRACK,
-            selected_color=COLOR_ACCENT,
-            selected_hover_color=COLOR_ACCENT_HOVER,
+            selected_color=COLOR_HERO_ACCENT_SOFT,
+            selected_hover_color=COLOR_HERO_ACCENT_SOFT,
             unselected_color=COLOR_PILL_TRACK,
             unselected_hover_color=COLOR_PILL_HOVER,
             text_color=COLOR_TEXT,
@@ -280,13 +288,13 @@ class DebloatTab(ctk.CTkFrame):
         for idx, app in enumerate(self._apps):
             self._render_app_row(idx, app)
 
-        self.tweaks_scroll.tkraise()
+        self.tweaks_scroll.lift()
 
     def _switch_list_view(self, view: str) -> None:
         if view == self._apps_tab_label:
-            self.apps_scroll.tkraise()
+            self.apps_scroll.lift()
         else:
-            self.tweaks_scroll.tkraise()
+            self.tweaks_scroll.lift()
 
     def _render_tweak_row(self, row_idx: int, tweak: TelemetryTweak) -> None:
         row = ctk.CTkFrame(
@@ -479,11 +487,11 @@ class DebloatTab(ctk.CTkFrame):
                 continue
             status = tm.get_tweak_status(tweak)
             if status is True:
-                lbl.configure(text="Applied", text_color=COLOR_SUCCESS)
+                _set_status(lbl, "Applied", COLOR_SUCCESS)
             elif status is False:
-                lbl.configure(text="Default", text_color=COLOR_TEXT_MUTED)
+                _set_status(lbl, "Default", COLOR_TEXT_MUTED)
             else:
-                lbl.configure(text="Unavailable", text_color=COLOR_TEXT_MUTED)
+                _set_status(lbl, "Unavailable", COLOR_TEXT_MUTED)
 
         def _done(detected: list[BloatwareApp], cancelled: bool) -> None:
             if cancelled:
@@ -493,11 +501,11 @@ class DebloatTab(ctk.CTkFrame):
                 if lbl is None:
                     continue
                 if app.installed is True:
-                    lbl.configure(text="Installed", text_color=COLOR_WARNING)
+                    _set_status(lbl, "Installed", COLOR_WARNING)
                 elif app.installed is False:
-                    lbl.configure(text="Removed", text_color=COLOR_SUCCESS)
+                    _set_status(lbl, "Not installed", COLOR_SUCCESS)
                 else:
-                    lbl.configure(text="Unknown", text_color=COLOR_TEXT_MUTED)
+                    _set_status(lbl, "Unknown", COLOR_TEXT_MUTED)
 
         self.app.run_background_task(
             "Detect UWP Apps",
@@ -531,12 +539,19 @@ class DebloatTab(ctk.CTkFrame):
 
         preset_label = self.preset_selector.get().lower()
 
-        def _done(result: DebloatApplyResult, cancelled: bool) -> None:
-            if cancelled:
-                return
+        if not messagebox.askyesno(
+            "Confirm Tweaks",
+            f"Apply {len(selected)} registry tweak(s)?\n\n"
+            "The current values are backed up first, so you can revert them.",
+        ):
+            return
+
+        def _done(result: DebloatApplyResult, _cancelled: bool) -> None:
             self.refresh_backups()
             self.refresh_statuses()
             msg = f"Applied {len(result.applied_ids)} tweak(s)."
+            if result.already_applied_ids:
+                msg += f"\nAlready in place: {len(result.already_applied_ids)}"
             if result.backup_path is not None:
                 msg += f"\nBackup saved: {result.backup_path.name}"
             if result.restore_point is not None:
@@ -545,7 +560,11 @@ class DebloatTab(ctk.CTkFrame):
                 msg += f"\nFailed ({len(result.failed)}): " + "; ".join(
                     f"{k}: {v}" for k, v in result.failed.items()
                 )
-                messagebox.showwarning("Tweaks Partially Applied", msg)
+            restore_point_missing = (
+                result.restore_point is not None and not result.restore_point.created
+            )
+            if result.failed or restore_point_missing:
+                messagebox.showwarning("Tweaks Applied With Warnings", msg)
             else:
                 messagebox.showinfo("Tweaks Applied", msg)
 
@@ -582,16 +601,19 @@ class DebloatTab(ctk.CTkFrame):
             return
 
         def _done(result: AppRemovalResult, cancelled: bool) -> None:
-            if cancelled:
-                return
             self.refresh_statuses()
             msg = f"Removed {len(result.removed_ids)} app(s)."
+            if cancelled:
+                msg += "\nCancelled before the remaining apps were removed."
+            if result.warnings:
+                msg += "\n" + "\n".join(result.warnings)
             if result.skipped_protected:
                 msg += f"\nSkipped protected: {', '.join(result.skipped_protected)}"
             if result.failed:
                 msg += f"\nFailed ({len(result.failed)}): " + "; ".join(
                     f"{k}: {v}" for k, v in result.failed.items()
                 )
+            if result.failed or result.warnings or cancelled:
                 messagebox.showwarning("Removal Summary", msg)
             else:
                 messagebox.showinfo("Apps Removed", msg)
@@ -616,9 +638,7 @@ class DebloatTab(ctk.CTkFrame):
         ):
             return
 
-        def _done(result: DebloatRevertResult, cancelled: bool) -> None:
-            if cancelled:
-                return
+        def _done(result: DebloatRevertResult, _cancelled: bool) -> None:
             self.refresh_statuses()
             msg = f"Reverted {len(result.reverted_ids)} registry entry(s)."
             if result.failed:

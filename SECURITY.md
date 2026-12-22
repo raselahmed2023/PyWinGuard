@@ -18,6 +18,7 @@ PyWinGuard is built for developers auditing potentially compromised workstations
 - **Two-Step Local Quarantine:** Flagged files are moved to `%LOCALAPPDATA%\PyWinGuard\quarantine\` as `.qbin` payloads with SHA-256 verification and traversal guards rather than immediately deleted.
 - **Reversible Registry Tweaks:** Every telemetry change writes a JSON snapshot (`< 100 KB`) under `%LOCALAPPDATA%\PyWinGuard\backups\` before applying edits.
 - **Protected Processes & Core Apps:** Critical Windows processes (`System`, `csrss.exe`, `lsass.exe`, `memcompression`, `msmpeng.exe`, `svchost.exe`, `explorer.exe`, etc.) and core UWP apps (Store, Terminal, Defender, Calculator, Notepad, Photos) are hardcoded on non-overridable blocklists.
+- **Hostile Repositories:** `git` is run with repository-configured programs, hooks, and network access disabled, is never picked up from the scanned folder, and links leading out of a repository are reported but not followed.
 - **No Shell Interpolation:** All `git`, `schtasks`, and PowerShell invocations run with `subprocess.run(..., shell=False)` and strict identifier validation.
 
 ---
