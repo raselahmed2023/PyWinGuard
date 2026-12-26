@@ -18,7 +18,8 @@ PyWinGuard is built for developers auditing potentially compromised workstations
 - **Two-Step Local Quarantine:** Flagged files are moved to `%LOCALAPPDATA%\PyWinGuard\quarantine\` as `.qbin` payloads with SHA-256 verification and traversal guards rather than immediately deleted.
 - **Reversible Registry Tweaks:** Every telemetry change writes a JSON snapshot (`< 100 KB`) under `%LOCALAPPDATA%\PyWinGuard\backups\` before applying edits.
 - **Protected Processes & Core Apps:** Critical Windows processes (`System`, `csrss.exe`, `lsass.exe`, `memcompression`, `msmpeng.exe`, `svchost.exe`, `explorer.exe`, etc.) and core UWP apps (Store, Terminal, Defender, Calculator, Notepad, Photos) are hardcoded on non-overridable blocklists.
-- **Hostile Repositories:** `git` is run with repository-configured programs, hooks, and network access disabled, is never picked up from the scanned folder, and links leading out of a repository are reported but not followed.
+- **Hostile Repositories:** `git` is run with repository-configured programs, hooks, and network access disabled, and is never picked up from the scanned folder. Before `git` opens a repository, its settings are checked. If they point to a network location, which could expose your Windows login hash, the git history is skipped and the scan says so. Links leading out of a repository are not followed.
+- **Untrusted Backups:** **Revert Backup** only writes registry values that belong to PyWinGuard's own tweaks, so an edited backup file cannot change anything else.
 - **No Shell Interpolation:** All `git`, `schtasks`, and PowerShell invocations run with `subprocess.run(..., shell=False)` and strict identifier validation.
 
 ---
@@ -30,11 +31,11 @@ Official `PyWinGuard.exe` binaries are built transparently on GitHub's hosted `w
 After downloading `PyWinGuard.exe` and `SHA256SUMS.txt` from [GitHub Releases](https://github.com/raselahmed2023/PyWinGuard/releases), verify the checksum in PowerShell:
 
 ```powershell
-Get-FileHash .\PyWinGuard.exe -Algorithm SHA256
+(Get-FileHash .\PyWinGuard.exe -Algorithm SHA256).Hash.ToLower()
 Get-Content .\SHA256SUMS.txt
 ```
 
-Confirm the lowercase SHA-256 digest printed by `Get-FileHash` matches the digest in `SHA256SUMS.txt` bit-for-bit before launching.
+Confirm that both lines show the same digest before launching.
 
 ---
 

@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/threat_rule.schema.json",
   "campaign": "PolinRider",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Detects PolinRider supply-chain implants including obfuscated build configs, malicious VS Code auto-run tasks, fake font payloads, and local stealer persistence artifacts.",
   "rules": [
     {
@@ -10,24 +10,28 @@
       "severity": "critical",
       "target": "file_content",
       "file_globs": [
-        "postcss.config.js",
-        "postcss.config.cjs",
-        "postcss.config.mjs",
-        "postcss.config.ts",
-        "next.config.js",
-        "next.config.mjs",
-        "next.config.ts",
-        "tailwind.config.js",
-        "tailwind.config.cjs"
+        "*.config.js",
+        "*.config.cjs",
+        "*.config.mjs",
+        "*.config.ts",
+        "*.config.cts",
+        "*.config.mts"
+      ],
+      "patterns": [
+        "rmcej%otb%",
+        "_$_1e42",
+        "Cot%3t=shtP",
+        "global['!']",
+        "global['_V']"
       ],
       "regex_patterns": [
         "_0x[a-fA-F0-9]{4,}",
         "(?:eval|Function)\\s*\\(\\s*(?:atob|Buffer\\.from)\\s*\\(",
-        "require\\s*\\(\\s*['\"]child_process['\"]\\s*\\)\\s*\\.\\s*(?:exec|execSync|spawn|spawnSync)",
+        "[^\\s][ \\t]{150,}[^\\s]",
         "0x1eef0849eda15d87f64e51c73c8442cf3c8bcef3",
         "\\\\x[0-9a-fA-F]{2}(?:\\\\x[0-9a-fA-F]{2}){15,}"
       ],
-      "description": "Detects obfuscated JavaScript loaders, process execution hooks, or EtherHiding C2 indicators injected into PostCSS or frontend build configs.",
+      "description": "Detects obfuscated JavaScript loaders, code pushed off-screen with whitespace, or known PolinRider markers in PostCSS and other build config files.",
       "remediation": "Quarantine or revert the tampered config file immediately, do not run build commands or open the project in an IDE, and rotate all local GitHub, cloud, and API tokens.",
       "tags": ["polinrider", "postcss", "obfuscation", "supply-chain"]
     },
@@ -60,7 +64,11 @@
         "rundll32",
         "postcss.config",
         ".woff2",
-        ".woff"
+        ".woff",
+        ".ttf",
+        ".otf",
+        ".eot",
+        ".orc"
       ],
       "case_sensitive": false,
       "description": "Detects .vscode/tasks.json configured with runOn: folderOpen paired with shell downloaders, encoded PowerShell, inline execution, or font/PostCSS loader references.",
@@ -98,7 +106,8 @@
       ],
       "not_starts_with_hex": [
         "774F4632",
-        "774F4646"
+        "774F4646",
+        "00010000"
       ],
       "min_size_bytes": 32,
       "description": "Detects .woff or .woff2 font files lacking standard wOFF (774F4646) or wOF2 (774F4632) magic headers, a signature of PolinRider fake-font payload containers.",
@@ -135,12 +144,11 @@
       "severity": "critical",
       "target": "windows_persistence",
       "regex_patterns": [
-        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp\\\\).{0,300}(?:postcss|woff2|fa-solid|polin|tasksjacker).{0,300}\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)",
-        "(?:node|wscript|cscript|mshta)(?:\\.exe)?[\"']?\\s+[^\\r\\n]{0,200}?(?:AppData\\\\(?:Local|Roaming)|\\\\Temp)\\\\(?!(?:npm\\\\node_modules|npm-cache\\\\_npx|nvm|fnm|pnpm|Yarn|Volta|Programs)\\\\)(?:(?!\\.exe\\b)[^\"\\r\\n]){0,300}?\\.(?:js|cjs|mjs|txt|woff2|orc)\\b",
-        "(?:powershell|pwsh)(?:\\.exe)?[\"']?\\s+[^\\r\\n]{0,300}-e(?:c|nc?[a-z]{0,12})?\\s+[\"']?[A-Za-z0-9+/=]{20,}"
+        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp)\\b(?:(?!AppData\\\\(?:Local|Roaming)\\b|\\\\Temp\\b).){0,300}?(?:fa-solid|polin|tasksjacker)[^\"\\s]{0,120}?\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)\\b",
+        "(?:AppData\\\\(?:Local|Roaming)|\\\\Temp)\\\\(?:(?!node_modules\\\\|AppData\\\\(?:Local|Roaming)\\\\|\\\\Temp\\\\)[^\"\\r\\n]){0,300}?(?:postcss(?!\\.config\\.)|woff2)[^\\\\/\"\\s]{0,120}?\\.(?:js|cjs|mjs|vbs|ps1|bat|cmd|exe)\\b"
       ],
       "case_sensitive": false,
-      "description": "Detects Windows Startup, Run key, or Scheduled Task persistence commands invoking hidden script payloads or encoded PowerShell from AppData or Temp.",
+      "description": "Detects startup entries, scheduled tasks, services or running programs that use a PolinRider style file name, such as a fake font script, in AppData or Temp.",
       "remediation": "Disable and remove the suspicious persistence entry, quarantine the referenced script file, and rotate all browser, SSH, GitHub, and crypto credentials.",
       "tags": ["polinrider", "persistence", "windows"]
     },
@@ -164,6 +172,53 @@
       "description": "Detects known local stealer staging filenames, fake font .orc containers, and hidden loader directories on Windows developer workstations.",
       "remediation": "Quarantine the matched artifact, inspect Windows Startup and Scheduled Tasks for persistence, and rotate credentials immediately.",
       "tags": ["polinrider", "stealer", "local-artifact"]
+    },
+    {
+      "id": "PR-008",
+      "name": "Build Config Starts Another Program",
+      "severity": "medium",
+      "target": "file_content",
+      "file_globs": [
+        "*.config.js",
+        "*.config.cjs",
+        "*.config.mjs",
+        "*.config.ts",
+        "*.config.cts",
+        "*.config.mts"
+      ],
+      "regex_patterns": [
+        "require\\s*\\(\\s*['\"](?:node:)?child_process['\"]\\s*\\)\\s*\\.\\s*(?:exec|execSync|execFile|execFileSync|spawn|spawnSync)\\s*\\((?!\\s*['\"`]git(?:['\"`]|\\s+(?:rev-parse|describe|log|show|status|branch|config)\\b[^;&|\\n]{0,200}?['\"`]))"
+      ],
+      "description": "Detects build config files that start another program. Reading the git version is ignored, but other uses deserve a look because the config runs on every build.",
+      "remediation": "Check what the command does and who added it before you build the project.",
+      "tags": ["polinrider", "supply-chain"]
+    },
+    {
+      "id": "PR-009",
+      "name": "PolinRider Propagation Script",
+      "severity": "critical",
+      "target": "file_path",
+      "regex_patterns": [
+        "(?:^|/)temp_auto_push\\.bat$"
+      ],
+      "case_sensitive": false,
+      "description": "Detects temp_auto_push.bat, the script PolinRider uses to rewrite git history and spread to other repositories.",
+      "remediation": "Quarantine the script, check your recent pushes and force-pushes, and rotate your GitHub credentials.",
+      "tags": ["polinrider", "propagation"]
+    },
+    {
+      "id": "PR-010",
+      "name": "Script or Encoded PowerShell Started From a Hidden Location",
+      "severity": "high",
+      "target": "windows_persistence",
+      "regex_patterns": [
+        "(?:node|wscript|cscript|mshta)(?:\\.exe)?[\"']?\\s+(?:(?!(?:node|wscript|cscript|mshta)(?:\\.exe)?[\"']?\\s)[^\\r\\n]){0,200}?(?:AppData\\\\(?:Local|Roaming)|\\\\Temp)\\\\(?!(?:npm\\\\node_modules|npm-cache\\\\_npx|nvm|fnm|pnpm|Yarn|Volta|Programs)\\\\)(?:(?!\\.exe\\b)[^\"\\r\\n]){0,300}?\\.(?:js|cjs|mjs|txt|woff2|orc)\\b",
+        "(?:powershell|pwsh)(?:\\.exe)?[\"']?\\s+[^\\r\\n]{0,300}-e(?:c|nc?[a-z]{0,12})?\\s+[\"']?[A-Za-z0-9+/=]{20,}"
+      ],
+      "case_sensitive": false,
+      "description": "Detects commands that run a script from AppData or Temp, or encoded PowerShell. Few programs start with Windows this way. Developer tools do run such commands, so a match on a running process alone is reported as medium.",
+      "remediation": "Check which program created the entry. If you do not recognise it, disable it, quarantine the script it runs, and rotate your browser, SSH and GitHub credentials.",
+      "tags": ["polinrider", "persistence", "windows"]
     }
   ]
 }

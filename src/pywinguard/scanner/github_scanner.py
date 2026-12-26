@@ -125,7 +125,11 @@ class GitHubScanner:
         self.rule_engine = rule_engine if rule_engine is not None else RuleEngine()
         self.api_base = api_base.rstrip("/")
         self.timeout = timeout
-        self._session = session if session is not None else requests.Session()
+        if session is None:
+            session = requests.Session()
+            # Without this, requests would replace the token with credentials from ~/.netrc.
+            session.auth = lambda request: request
+        self._session = session
 
     def _build_headers(self, token: str | None) -> dict[str, str]:
         headers = {
@@ -247,8 +251,8 @@ class GitHubScanner:
         *,
         username: str | None = None,
         max_repos: int = 100,
-        max_commits_per_repo: int = 30,
-        max_pulls_per_repo: int = 30,
+        max_commits_per_repo: int = _PAGE_SIZE,
+        max_pulls_per_repo: int = _PAGE_SIZE,
         progress_callback: ProgressCallback | None = None,
         cancel_event: threading.Event | None = None,
     ) -> GitHubScanResult:

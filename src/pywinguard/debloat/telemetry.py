@@ -309,8 +309,16 @@ class TelemetryManager:
         return result
 
     def revert_from_backup(self, backup_path: Path | str) -> DebloatRevertResult:
-        """Restore original registry values (or delete newly added keys) from a JSON backup."""
+        """Restore original registry values (or delete newly added keys) from a JSON backup.
+
+        Backups live in a folder any program can write to, while a revert may run with
+        Administrator rights, so only values belonging to a known tweak are ever written.
+        """
         entries = self.backup_manager.load_backup(backup_path)
+        known_values = {
+            (tweak.hive, tweak.path.lower(), tweak.value_name.lower())
+            for tweak in self.load_tweaks()
+        }
         result = DebloatRevertResult()
 
         if self._winreg is None:
@@ -321,6 +329,9 @@ class TelemetryManager:
 
         for entry in entries:
             key_id = entry.tweak_id or f"{entry.hive}\\{entry.path}\\{entry.name}"
+            if (entry.hive, entry.path.lower(), entry.name.lower()) not in known_values:
+                result.failed[key_id] = "Skipped: this value does not belong to a PyWinGuard tweak."
+                continue
             try:
                 if self._already_matches_backup(entry):
                     result.reverted_ids.append(key_id)

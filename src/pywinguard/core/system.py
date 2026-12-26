@@ -20,13 +20,34 @@ def is_link_like(path: Path | str) -> bool:
     ``Path.is_symlink`` ignores junctions, and ``os.walk`` follows them before Python 3.12.
     """
     try:
-        info = os.lstat(path)
+        return is_link_stat(os.lstat(path))
     except (OSError, ValueError):
         return False
+
+
+def is_link_stat(info: os.stat_result) -> bool:
+    """Return True if ``info``, taken without following links, describes a link or junction."""
     return (
         stat.S_ISLNK(info.st_mode)
         or getattr(info, "st_reparse_tag", 0) in _REDIRECTING_REPARSE_TAGS
     )
+
+
+def remove_file(path: Path) -> None:
+    """Delete a file, including one marked read-only, which Windows refuses to delete."""
+    try:
+        path.unlink(missing_ok=True)
+    except PermissionError:
+        info = os.lstat(path)
+        # Hard links share the attribute, so clearing it would change a file elsewhere.
+        if info.st_mode & stat.S_IWRITE or info.st_nlink > 1 or is_link_stat(info):
+            raise
+        os.chmod(path, stat.S_IWRITE)
+        try:
+            path.unlink(missing_ok=True)
+        except OSError:
+            os.chmod(path, stat.S_IREAD)
+            raise
 
 
 def system_tool(relative_path: str) -> str:

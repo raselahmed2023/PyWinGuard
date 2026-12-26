@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from pywinguard.core.config import get_app_paths
-from pywinguard.core.system import is_link_like
+from pywinguard.core.system import is_link_like, remove_file
 
 MANIFEST_FILENAME = "manifest.json"
 _QUARANTINE_EXT = ".qbin"
@@ -60,6 +60,25 @@ def _compute_sha256(file_path: Path) -> str:
         for chunk in iter(lambda: handle.read(65536), b""):
             digest.update(chunk)
     return digest.hexdigest()
+
+
+def _move_file(src: Path, dest: Path) -> None:
+    """Move ``src`` to ``dest``, leaving only the original behind when that fails.
+
+    Between drives, ``shutil.move`` copies the file and then deletes the original, which
+    Windows refuses for a read-only file.
+    """
+    try:
+        shutil.move(str(src), str(dest))
+    except OSError:
+        try:
+            if not (dest.exists() and _compute_sha256(dest) == _compute_sha256(src)):
+                raise
+            remove_file(src)
+        except OSError:
+            with contextlib.suppress(OSError):
+                remove_file(dest)
+            raise
 
 
 def _validate_quarantine_id(quarantine_id: str) -> None:
@@ -206,12 +225,8 @@ class QuarantineManager:
             dest = self._resolve_stored_payload(stored_filename)
 
             try:
-                shutil.move(str(src), str(dest))
+                _move_file(src, dest)
             except OSError as exc:
-                # If shutil.move fell back to copy2+unlink across devices and left dest behind,
-                # remove partial destination if source still exists.
-                if src.exists() and dest.exists():
-                    dest.unlink(missing_ok=True)
                 raise QuarantineError(
                     f"Failed to move file to quarantine (it may be locked): {exc}"
                 ) from exc
@@ -282,12 +297,12 @@ class QuarantineManager:
                 raise QuarantineError(f"Failed to restore file to {dest}: {exc}") from exc
             finally:
                 with contextlib.suppress(OSError):
-                    staged.unlink(missing_ok=True)
+                    remove_file(staged)
 
             remaining = [item for item in entries if item.quarantine_id != quarantine_id]
             self._save_manifest_unlocked(remaining)
             with contextlib.suppress(OSError):
-                stored_path.unlink(missing_ok=True)
+                remove_file(stored_path)
             return dest
 
     def delete_permanently(self, quarantine_id: str) -> bool:
@@ -302,7 +317,7 @@ class QuarantineManager:
 
             stored_path = self._resolve_stored_payload(entry.quarantined_filename)
             try:
-                stored_path.unlink(missing_ok=True)
+                remove_file(stored_path)
             except OSError as exc:
                 raise QuarantineError(
                     f"Unable to permanently delete {stored_path.name}: {exc}"
@@ -326,7 +341,7 @@ class QuarantineManager:
             for entry in entries:
                 try:
                     stored_path = self._resolve_stored_payload(entry.quarantined_filename)
-                    stored_path.unlink(missing_ok=True)
+                    remove_file(stored_path)
                     deleted_count += 1
                 except (OSError, QuarantineError) as exc:
                     failed[entry.quarantine_id] = str(exc)

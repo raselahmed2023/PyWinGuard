@@ -26,17 +26,19 @@ PyWinGuard is a free, open-source Windows app that looks for the known signs of 
 
 | Campaign | How the attack works | What PyWinGuard looks for |
 | --- | --- | --- |
-| **wfx** (`wfx-loot`) | Stolen GitHub accounts push a secret stealer into CI | `wfx-docs` branches, commits such as `ci: refresh build cache`, hidden `.ci-*.sh` scripts, suspicious `package.json` install hooks |
-| **PolinRider** | Hidden code runs when a project is opened or built | Obfuscated `postcss`, `tailwind` and `next` configs, `.vscode/tasks.json` tasks that run on folder open, fake `.woff` / `.woff2` fonts |
-| **GhostAction** | A fake "security" workflow sends your secrets away ([3,325 stolen in 2025](https://blog.gitguardian.com/ghostaction-campaign-3-325-secrets-stolen/)) | Suspicious workflow files, dumped CI secrets, git-history scraping, unexpected self-hosted runners |
+| **wfx** (`wfx-loot`) | Stolen GitHub accounts push a secret stealer into CI | `wfx-docs` and `ci-check-1234` branches, commits such as `ci: refresh build cache`, `build-audit-xxxxxx.yml` workflows, hidden `.ci-*.sh` scripts, suspicious `package.json` install hooks |
+| **PolinRider** | Hidden code runs when a project is opened or built | Obfuscated or whitespace-hidden code in `*.config.js` style build files, `.vscode/tasks.json` tasks that run on folder open, fake `.woff` / `.woff2` fonts |
+| **GhostAction** | A fake "security" workflow sends your secrets away ([3,325 stolen in 2025](https://blog.gitguardian.com/ghostaction-campaign-3-325-secrets-stolen/)) | Known workflow names, servers and commit messages, dumped CI secrets, git-history scraping, unexpected self-hosted runners |
 
 It can scan:
 
-- **Local folders and git history**, offline.
-- **Windows persistence:** Startup folders, `Run` keys, scheduled tasks, running processes and services.
-- **GitHub repositories**, using a public username or a read-only token. Only `GET` requests are sent, and the token stays in memory.
+- **Local folders and git history**, offline: files, plus the newest 1,000 commits across all branches. `node_modules`, virtual environments and build output folders are skipped.
+- **Windows persistence:** Startup folders and shortcuts, `Run` keys, scheduled tasks, running processes and services.
+- **GitHub repositories**, using a public username or a read-only token. It checks workflows, branches, the newest 100 commits and pull requests, and files in the top folder and `.vscode`. Only `GET` requests are sent, and the token stays in memory.
 
 You can move a flagged file to a **quarantine** and restore it with one click. Nothing is moved or deleted unless you ask.
+
+**Severity tells you how sure it is.** *Critical* and *high* match something specific to an attack. *Medium* means attackers use it, but so do honest projects, so take a look.
 
 **Know the limits.** PyWinGuard matches known signs of specific campaigns. It is not an antivirus, and a clean result does not prove that a repository is safe.
 
@@ -102,10 +104,9 @@ These are real gaps in the current version:
 
 | Task | Where | Skill |
 | --- | --- | --- |
-| Detect the `ci-check-1234` style branches used by wfx | `rules/wfx.json` | JSON, regex |
-| Detect wfx's `build-audit-xxxxxx.yml` workflow and `docs/wfx-audit.md` file | `rules/wfx.json` | JSON, regex |
-| Detect GhostAction's `Add Github Actions Security workflow` commit message | `rules/ghostaction.json` | JSON |
-| Extend the PolinRider config rule to `eslint.config.*`, `vite.config.*` and `tailwind.config.mjs` / `.ts` | `rules/polinrider.json` | JSON |
+| Detect the wfx servers and stealer inside `.sh` scripts, not only workflows | `rules/wfx.json` | JSON |
+| Detect the PolinRider variant that hides in PHP files such as `index.php` | `rules/polinrider.json` | JSON, regex |
+| Add a rule file for another campaign, such as the Shai-Hulud npm worm | `rules/` | JSON, regex |
 | Clean Cargo, NuGet or Gradle caches | `src/pywinguard/optimizer/cleaner.py` | Python |
 | Clean Brave or Opera caches | `src/pywinguard/optimizer/cleaner.py` | Python |
 | Scan from the command line, for use in CI | `src/pywinguard/main.py` | Python |

@@ -113,7 +113,7 @@ def test_local_scanner_scans_infected_repo_read_only(
                 stdout="abcdef1234567890\tci: refresh build cache\n",
                 stderr="",
             )
-        if "branch" in cmd:
+        if "for-each-ref" in cmd:
             return subprocess.CompletedProcess(cmd, 0, stdout="main\nwfx-docs\n", stderr="")
         return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
 
@@ -137,7 +137,7 @@ def test_local_scanner_scans_infected_repo_read_only(
         "PR-001",
         "PR-002",
         "PR-004",
-        "GA-001",
+        "GA-009",
         "GA-002",
         "GA-003",
         "WFX-001",
@@ -332,7 +332,7 @@ def test_github_scanner_detects_remote_indicators_read_only() -> None:
     assert result.errors == []
 
     rule_ids = {finding.rule_id for finding in result.findings}
-    assert {"GA-001", "GA-002", "WFX-001", "WFX-002", "WFX-003", "WFX-004", "WFX-005"}.issubset(
+    assert {"GA-009", "GA-002", "WFX-001", "WFX-002", "WFX-003", "WFX-004", "WFX-005"}.issubset(
         rule_ids
     )
     assert all(

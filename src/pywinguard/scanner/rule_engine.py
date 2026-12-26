@@ -28,6 +28,12 @@ VALID_TARGETS: frozenset[str] = frozenset(
 )
 
 
+_LFS_POINTER_RE = re.compile(
+    rb"version https://git-lfs\.github\.com/spec/v1\r?\n"
+    rb"(?:ext-\d-[^\r\n]{1,200}\r?\n)*oid sha256:[0-9a-f]{64}\r?\nsize \d{1,20}\r?\n?"
+)
+
+
 class RuleLoadError(Exception):
     """Raised when rule JSON files fail to parse or fail schema validation."""
 
@@ -89,6 +95,11 @@ def decode_text(raw: bytes) -> str:
     if raw.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
         return raw.decode("utf-16", errors="ignore")
     return raw.decode("utf-8-sig", errors="ignore")
+
+
+def is_git_lfs_pointer(content: bytes) -> bool:
+    """Return True for the small text stub git leaves when a large file was not downloaded."""
+    return _LFS_POINTER_RE.fullmatch(content) is not None
 
 
 def _normalize_posix(path_str: str) -> str:
@@ -439,9 +450,10 @@ class RuleEngine:
 
         findings: list[Finding] = []
         decoded_text: str | None = None
+        check_headers = not is_git_lfs_pointer(content)
 
         for rule in matching_rules:
-            if rule.is_binary_header_rule and len(content) >= rule.min_size_bytes:
+            if check_headers and rule.is_binary_header_rule and len(content) >= rule.min_size_bytes:
                 allowed_prefixes = tuple(bytes.fromhex(h) for h in rule.not_starts_with_hex)
                 if not any(content.startswith(prefix) for prefix in allowed_prefixes):
                     header_preview = content[:8].hex().upper()

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from pywinguard.core.config import get_app_data_dir
-from pywinguard.core.system import is_link_like
+from pywinguard.core.system import is_link_like, remove_file
 from pywinguard.scanner.local_scanner import ProgressCallback, ScanProgress
 
 # Installers and other running programs keep files in Temp that are not always locked.
@@ -456,7 +456,7 @@ class CleanupManager:
                     if cutoff is not None and _is_newer_than(info, cutoff):
                         result.skipped_recent += 1
                         continue
-                    file_path.unlink()
+                    remove_file(file_path)
                     freed += info.st_size
                     result.deleted_files += 1
                 except PermissionError:

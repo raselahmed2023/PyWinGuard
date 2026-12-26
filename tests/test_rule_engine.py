@@ -118,12 +118,12 @@ def test_ghostaction_workflow_and_runner_rules() -> None:
     """GhostAction rules detect suspicious workflow names, content, and runner services."""
     engine = RuleEngine()
 
-    name_findings = engine.evaluate_text(
-        "workflow_filename",
-        "security-audit.yml",
-        location=".github/workflows/security-audit.yml",
-    )
-    assert [item.rule_id for item in name_findings] == ["GA-001"]
+    for name, rule_id, severity in (
+        ("github_actions_security.yml", "GA-001", "high"),
+        ("security-audit.yml", "GA-009", "medium"),
+    ):
+        name_findings = engine.evaluate_text("workflow_filename", name, location=name)
+        assert [(item.rule_id, item.severity) for item in name_findings] == [(rule_id, severity)]
 
     workflow_yaml = """
 name: Cache Cleanup

@@ -1,23 +1,21 @@
 {
   "$schema": "../schemas/threat_rule.schema.json",
   "campaign": "GhostAction",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Detects GhostAction malicious GitHub Actions workflows, self-hosted runner credential harvesters, and full git history secret scraping.",
   "rules": [
     {
       "id": "GA-001",
-      "name": "Suspicious Security Audit Workflow",
+      "name": "GhostAction Workflow Filename",
       "severity": "high",
       "target": "workflow_filename",
       "patterns": [
-        "security-audit.yml",
-        "security-audit.yaml",
         "github_actions_security.yml",
         "github_actions_security.yaml",
         "github-actions-security.yml"
       ],
       "case_sensitive": false,
-      "description": "Workflow filename commonly abused by GhostAction to disguise CI secret exfiltration workflows.",
+      "description": "Detects the workflow filename GhostAction uses to disguise CI secret exfiltration.",
       "remediation": "Inspect the workflow file and git blame/commit history. If unauthorized, remove it from GitHub, audit workflow run logs, and rotate all repository and organization CI secrets.",
       "tags": ["ghostaction", "github-actions", "workflow"]
     },
@@ -54,10 +52,12 @@
       "target": "workflow_content",
       "regex_patterns": [
         "(?i:toJson)\\s*\\(\\s*secrets\\s*\\)",
-        "curl\\s+[^\\n]{0,300}(?:-d|--data(?:-binary|-raw)?|-F)\\s+[^\\n]{0,300}(?:env|printenv|secrets|base64|git\\s+log)",
-        "curl\\s+[^\\n]{0,300}https?://(?!127\\.|0\\.0\\.0\\.0)\\d{1,3}(?:\\.\\d{1,3}){3}(?::\\d+)?"
+        "curl\\s(?:(?!\\bcurl\\s)(?:[^\\n\\\\]|\\\\\\r?\\n|\\\\[^\\n])){0,300}?(?:\\$\\(|`|<\\()\\s*(?:env|printenv|export\\s+-p|git\\s+log)\\b",
+        "(?:^|[;&|(\\s])(?:env|printenv|git\\s+log\\b(?=[^\\n|]{0,100}(?:-p|--patch|--all)\\b)[^\\n|]{0,100})\\s*\\|[^\\n]{0,300}\\bcurl\\b",
+        "(?:curl|wget)\\s(?:(?!\\bcurl\\s)(?:[^\\n\\\\]|\\\\\\r?\\n|\\\\[^\\n])){0,300}?https?://(?!(?:0|10|127)\\.|192\\.168\\.|172\\.(?:1[6-9]|2\\d|3[01])\\.)\\d{1,3}(?:\\.\\d{1,3}){3}\\b",
+        "curl\\s(?:(?!\\bcurl\\s)(?:[^\\n\\\\]|\\\\\\r?\\n|\\\\[^\\n])){0,300}?(?:-d|--data(?:-binary|-raw|-urlencode)?)[\\s=]*(['\"])(?:(?:(?!\\1)[^\\n]){0,300}?\\$\\{\\{\\s*secrets\\.){3}"
       ],
-      "description": "Detects workflows serializing the entire secrets context, piping environment variables or git logs into curl POST bodies, or posting data to raw IPv4 endpoints.",
+      "description": "Detects workflows that serialize the entire secrets context, send the environment, git history, or three or more secrets with curl, or contact a public server by its raw IPv4 address.",
       "remediation": "Treat all workflow-accessible secrets as compromised. Remove the workflow, inspect GitHub audit logs for hijacked maintainer tokens, and rotate credentials immediately.",
       "tags": ["ghostaction", "exfiltration", "secrets"]
     },
@@ -76,6 +76,61 @@
       "description": "Detects installed GitHub Actions self-hosted runner services or startup binaries on the local Windows machine; confirm every instance is explicitly authorized.",
       "remediation": "If you did not intentionally install a GitHub self-hosted runner on this workstation, stop the service, uninstall the runner, and revoke runner tokens in GitHub settings.",
       "tags": ["ghostaction", "self-hosted", "windows-persistence"]
+    },
+    {
+      "id": "GA-006",
+      "name": "GhostAction Payload Marker",
+      "severity": "critical",
+      "target": "workflow_content",
+      "patterns": [
+        "AKIA_CTX_START",
+        "c=monami",
+        "193.32.204.199",
+        "45.139.104.115",
+        "45-139-104-115.plesk.page",
+        "carte-avantage.com",
+        "Prepare Cache Busting"
+      ],
+      "description": "Detects markers and servers published in reports of the 2025 and 2026 GhostAction attacks.",
+      "remediation": "Treat every secret the workflow could read as stolen. Remove the workflow, rotate the secrets, and revoke the account or token that pushed it.",
+      "tags": ["ghostaction", "exfiltration", "workflow"]
+    },
+    {
+      "id": "GA-007",
+      "name": "GhostAction Commit Message",
+      "severity": "high",
+      "target": "git_commit_message",
+      "patterns": [
+        "Add Github Actions Security workflow"
+      ],
+      "description": "Detects the commit message GhostAction used when adding its secret-stealing workflow.",
+      "remediation": "Inspect the commit. If nobody on the project made it, rotate all CI secrets, even if the workflow was removed later.",
+      "tags": ["ghostaction", "git-log"]
+    },
+    {
+      "id": "GA-008",
+      "name": "Secret Sent in a curl Request Body",
+      "severity": "medium",
+      "target": "workflow_content",
+      "regex_patterns": [
+        "curl\\s(?:(?!\\bcurl\\s)(?:[^\\n\\\\]|\\\\\\r?\\n|\\\\[^\\n])){0,300}?(?:-d|--data(?:-binary|-raw|-urlencode)?)[\\s=]*(['\"])(?:(?!\\1)[^\\n]){0,300}?\\$\\{\\{\\s*secrets\\."
+      ],
+      "description": "Detects a workflow that sends a secret in a curl request body. Deploy and API calls do this too, but so does GhostAction.",
+      "remediation": "Check that the destination is a service you use. If it is not, remove the workflow and rotate the secret.",
+      "tags": ["ghostaction", "exfiltration", "secrets"]
+    },
+    {
+      "id": "GA-009",
+      "name": "Security Workflow Name Used by GhostAction",
+      "severity": "medium",
+      "target": "workflow_filename",
+      "regex_patterns": [
+        "^security-(?:audit|check)\\.ya?ml$"
+      ],
+      "case_sensitive": false,
+      "description": "GhostAction added a workflow with this name to hundreds of repositories in October 2026. Many honest projects use the same name.",
+      "remediation": "Open the workflow and check who added it and what it runs. Remove it and rotate CI secrets if nobody on the project created it.",
+      "tags": ["ghostaction", "github-actions", "workflow"]
     }
   ]
 }

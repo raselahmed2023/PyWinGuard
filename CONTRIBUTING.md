@@ -56,8 +56,9 @@ Every rule file in `rules/` is validated against [`schemas/threat_rule.schema.js
 ### Guidelines for Rule PRs
 1. **Unique Rule ID:** Pick a prefix matching the campaign (`^[A-Z]{2,8}-\d{3,4}$`) and confirm no duplicate IDs exist across `rules/*.json`.
 2. **Minimize False Positives:** Scope `file_content` rules with `file_globs` and pair broad keywords using `all_of` + `any_of` or `exclude_patterns`.
-3. **Bound Your Regexes:** Prefer `.{0,300}` over `.*`; scanned files are untrusted and can be crafted to make a pattern very slow.
-4. **Add Unit Tests:** Add positive and clean negative test cases in `tests/test_rule_engine.py`.
+3. **Match Severity to Certainty:** Use `critical` or `high` only for signs specific to an attack. If honest projects do it too, use `medium` and say so in the description.
+4. **Bound Your Regexes:** Prefer `.{0,300}` over `.*`; scanned files are untrusted and can be crafted to make a pattern very slow.
+5. **Cite a Source and Add Tests:** Link the public report in your pull request, then add a matching case and an ordinary look-alike to `tests/test_scan_coverage.py`.
 
 ---
 

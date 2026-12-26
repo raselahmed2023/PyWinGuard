@@ -1,7 +1,7 @@
 {
   "$schema": "../schemas/threat_rule.schema.json",
   "campaign": "wfx",
-  "version": "2026.12.1",
+  "version": "2026.12.2",
   "description": "Detects wfx (wfx-loot) CI secret-stealer footprints including probe branches/PRs, sandwich commits, hidden .ci-*.sh payloads, and malicious package.json postinstall hooks.",
   "rules": [
     {
@@ -14,6 +14,9 @@
         "docs: dependency audit notes",
         "wfx-ci-"
       ],
+      "regex_patterns": [
+        "(?:^|/)ci-check-\\d{4}$"
+      ],
       "case_sensitive": false,
       "description": "Detects branches or pull requests matching wfx probe activity used to confirm write permissions on target repositories.",
       "remediation": "Close and delete the unauthorized branch or pull request, audit repository collaborator/token activity, and revoke compromised maintainer PATs or OAuth apps.",
@@ -25,7 +28,7 @@
       "severity": "critical",
       "target": "git_commit_message",
       "regex_patterns": [
-        "^(?:ci: refresh build cache|ci: restore|ci: cleanup|chore: add ci helper|chore: add dependency audit workflow)[ \\t]*(?:\\(#\\d+\\))?[ \\t]*(?:\\r?\\n|$)"
+        "^(?:ci: refresh build cache|chore: add ci helper)[ \\t]*(?:\\(#\\d+\\))?[ \\t]*(?:\\r?\\n|$)"
       ],
       "case_sensitive": false,
       "description": "Detects commit messages characteristic of wfx sandwich-commit attacks that temporarily inject, run, and revert CI credential-stealing scripts.",
@@ -54,10 +57,10 @@
         "**/package.json"
       ],
       "regex_patterns": [
-        "\"(?:pre|post)?install\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){0,2000}?(?:\\.ci-|\\b(?:curl|wget|bash|sh|powershell|pwsh|base64)\\b|\\beval\\s*\\(|\\bnode\\s+(?:-e|--eval)\\b)"
+        "\"(?:pre|post)?install\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){0,2000}?(?:\\.ci-|\\b(?:curl|wget|base64|iwr|iex|Invoke-WebRequest|Invoke-Expression)\\b|\\s-enc|\\beval\\s*\\(|\\bnode\\s+(?:-e|--eval)\\b)"
       ],
       "case_sensitive": false,
-      "description": "Detects package.json preinstall, install, and postinstall lifecycle hooks executing hidden .ci-*.sh scripts, remote downloaders, or obfuscated shell commands.",
+      "description": "Detects package.json preinstall, install, and postinstall lifecycle hooks executing hidden .ci-*.sh scripts, remote downloaders, or obfuscated commands.",
       "remediation": "Inspect package.json diffs before running npm/pnpm/yarn install. Quarantine or revert unauthorized changes and pass --ignore-scripts until verified.",
       "tags": ["wfx", "postinstall", "npm"]
     },
@@ -70,14 +73,84 @@
         "wfx-ci-",
         "wfx-docs",
         ".ci-helper.sh",
-        ".ci-cache.sh"
+        ".ci-cache.sh",
+        "194.150.166.244",
+        "18.143.168.96",
+        "153.75.82.159",
+        "45.61.182.54"
       ],
       "regex_patterns": [
+        "\\bname:\\s*['\"]?Pass runtime\\b",
         "\\.ci-[a-zA-Z0-9._-]+\\.sh"
       ],
-      "description": "Detects GitHub Actions workflows referencing hidden .ci-*.sh helper scripts or wfx federated cloud backdoor identifiers.",
+      "description": "Detects GitHub Actions workflows referencing hidden .ci-*.sh helper scripts, the injected \"Pass runtime\" step, known wfx servers, or wfx federated cloud backdoor identifiers.",
       "remediation": "Remove the injected workflow lines, rotate all repository secrets, and check AWS IAM trust policies and Azure federated credentials for unauthorized wfx-ci-* entries.",
       "tags": ["wfx", "workflow", "cloud-backdoor"]
+    },
+    {
+      "id": "WFX-006",
+      "name": "Possible wfx Commit Message",
+      "severity": "medium",
+      "target": "git_commit_message",
+      "regex_patterns": [
+        "^(?:ci: restore|ci: cleanup|chore: add dependency audit workflow)[ \\t]*(?:\\(#\\d+\\))?[ \\t]*(?:\\r?\\n|$)"
+      ],
+      "case_sensitive": false,
+      "description": "Detects short commit messages that wfx uses to undo or hide its changes. Ordinary projects use the same words, so this is a reason to look, not proof.",
+      "remediation": "Open the commit and check who made it and what it changed. Treat it as an attack if it touches CI files you did not edit or follows a 'ci: refresh build cache' commit.",
+      "tags": ["wfx", "sandwich-commit", "git-log"]
+    },
+    {
+      "id": "WFX-007",
+      "name": "Possible wfx Throwaway Branch",
+      "severity": "medium",
+      "target": "git_branch_or_pr",
+      "regex_patterns": [
+        "(?:^|/)chore/(?=[a-z0-9]*\\d[a-z])[a-z0-9]{8}$"
+      ],
+      "description": "Detects chore/ branches with a random eight-character name, which wfx creates to add its own workflow.",
+      "remediation": "Check who pushed the branch and whether it adds a workflow. Delete it and rotate CI secrets if nobody on the project created it.",
+      "tags": ["wfx", "branch", "github"]
+    },
+    {
+      "id": "WFX-008",
+      "name": "wfx Dependency Audit Workflow",
+      "severity": "critical",
+      "target": "workflow_filename",
+      "regex_patterns": [
+        "^build-audit-[a-z0-9]{6}\\.ya?ml$"
+      ],
+      "description": "Detects the build-audit-xxxxxx.yml workflow that wfx adds to steal CI secrets.",
+      "remediation": "Remove the workflow, review its past runs, and rotate every secret the repository could read.",
+      "tags": ["wfx", "workflow"]
+    },
+    {
+      "id": "WFX-009",
+      "name": "wfx Probe File",
+      "severity": "high",
+      "target": "file_path",
+      "regex_patterns": [
+        "(?:^|/)docs/wfx-audit\\.md$"
+      ],
+      "description": "Detects docs/wfx-audit.md, the file added by wfx probe pull requests to test write access.",
+      "remediation": "Find the commit or pull request that added the file, then revoke the account or token that created it.",
+      "tags": ["wfx", "probe-pr"]
+    },
+    {
+      "id": "WFX-010",
+      "name": "Install Hook Runs a Shell Script",
+      "severity": "medium",
+      "target": "file_content",
+      "file_globs": [
+        "package.json"
+      ],
+      "regex_patterns": [
+        "\"(?:pre|post)?install\"\\s*:\\s*\"(?:[^\"\\\\]|\\\\.){0,2000}?(?<![\\w.-])(?:bash|sh|powershell|pwsh)\\s"
+      ],
+      "case_sensitive": false,
+      "description": "Detects package.json install hooks that start a shell. Many projects do this for good reasons, but the script runs on every install.",
+      "remediation": "Read the script before installing, or install with --ignore-scripts.",
+      "tags": ["wfx", "postinstall", "npm"]
     }
   ]
 }
