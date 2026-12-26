@@ -1,6 +1,6 @@
 # PyWinGuard — Technical Specification (`SPEC.md`)
 
-**Version:** 1.0.1  
+**Version:** 1.0.2  
 **License:** MIT  
 **Target OS:** Windows 10 / Windows 11 (64-bit)  
 **Tech Stack:** Python 3.11+, `CustomTkinter`, `psutil`, `requests`, `ctypes`, `PyInstaller`, `pytest`

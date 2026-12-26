@@ -18,7 +18,7 @@ PyWinGuard is a free, open-source Windows app that looks for the known signs of 
 **[Download PyWinGuard.exe](https://github.com/raselahmed2023/PyWinGuard/releases/latest)** · [Quick start](#quick-start) · [Contribute](#contribute)
 
 > [!IMPORTANT]
-> Still on v1.0.0? Please upgrade. In that version, scanning a folder that contained a malicious Git repository could run a program chosen by that repository. This is fixed in v1.0.1.
+> Still on v1.0.1 or older? Please upgrade to v1.0.2. In those versions, scanning a folder that contained a malicious Git repository could leak your Windows login hash (a scrambled form of your password) to a server chosen by that repository. In v1.0.0, it could also run a program chosen by the repository.
 
 ---
 
